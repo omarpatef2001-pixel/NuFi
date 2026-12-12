@@ -70,6 +70,43 @@ describe("DatePickerSlider", () => {
     expect(onDateChange).toHaveBeenLastCalledWith(dates[selectedIndex]);
   });
 
+  it("updates the selected date after scroll events settle", () => {
+    jest.useFakeTimers();
+    const onDateChange = jest.fn();
+    let renderer!: TestRenderer.ReactTestRenderer;
+
+    try {
+      act(() => {
+        renderer = TestRenderer.create(
+          <DatePickerSlider daysAgo={14} onDateChange={onDateChange} />,
+        );
+      });
+
+      const scrollView = renderer.root.findByType(ScrollView);
+      const dateButtons = renderer.root.findAll(
+        (node) => typeof node.props.onPress === "function",
+      );
+      const itemWidth = dateButtons[0].props.style.width;
+      const gap = scrollView.props.contentContainerStyle.gap;
+      const selectedIndex = 5;
+
+      act(() => {
+        scrollView.props.onScroll({
+          nativeEvent: {
+            contentOffset: { x: selectedIndex * (itemWidth + gap), y: 0 },
+          },
+        });
+        jest.advanceTimersByTime(120);
+      });
+
+      expect(onDateChange).toHaveBeenLastCalledWith(
+        getDates(14).dates[selectedIndex],
+      );
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it("returns to today when the currently selected past date is pressed again", () => {
     const onDateChange = jest.fn();
     const daysAgo = 14;

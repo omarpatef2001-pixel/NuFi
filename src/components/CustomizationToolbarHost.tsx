@@ -14,8 +14,12 @@ import { useTranslation } from "react-i18next";
 export interface EditToolbarConfig {
   screenId: string;
   hasUnsavedChanges: boolean;
+  canUndo: boolean;
+  canRedo: boolean;
   isSaving: boolean;
   onBack: () => void;
+  onUndo: () => void;
+  onRedo: () => void;
   onSave: () => void;
   onCancel: () => void;
   onReset: () => void;
@@ -47,6 +51,9 @@ type SetActiveItemActionsFn = (
 ) => void;
 const CustomizationItemActionsSetterContext =
   createContext<SetActiveItemActionsFn | null>(null);
+const ItemActionsCollapseSetterContext = createContext<(() => void) | null>(
+  null,
+);
 
 const isSameToolbarConfig = (
   a: EditToolbarConfig | null,
@@ -56,8 +63,12 @@ const isSameToolbarConfig = (
     a &&
     a.screenId === b.screenId &&
     a.hasUnsavedChanges === b.hasUnsavedChanges &&
+    a.canUndo === b.canUndo &&
+    a.canRedo === b.canRedo &&
     a.isSaving === b.isSaving &&
     a.onBack === b.onBack &&
+    a.onUndo === b.onUndo &&
+    a.onRedo === b.onRedo &&
     a.onSave === b.onSave &&
     a.onCancel === b.onCancel &&
     a.onReset === b.onReset &&
@@ -138,8 +149,12 @@ export const useSetCustomizationItemActions = () =>
 export const EditModeToolbar = ({
   screenId,
   hasUnsavedChanges,
+  canUndo,
+  canRedo,
   isSaving,
   onBack,
+  onUndo,
+  onRedo,
   onSave,
   onCancel,
   onReset,
@@ -149,12 +164,42 @@ export const EditModeToolbar = ({
   const { colorScheme } = useColorScheme();
   const isDark = colorScheme === "dark";
   const isRTL = i18n.dir() === "rtl";
+  const [isCollapsed, setCollapsed] = useState(false);
 
   const screenLabel = t(`customization.screenNames.${screenId}`, {
     defaultValue: screenId,
   });
 
   const secondaryIconColor = isDark ? "#e4e4e7" : "#27272a";
+
+  if (isCollapsed) {
+    return (
+      <View
+        testID="customization-edit-toolbar"
+        style={[
+          styles.toolbarCard,
+          {
+            direction: isRTL ? "rtl" : "ltr",
+          },
+        ]}
+        className="mx-3 mb-2 mt-1 self-end"
+      >
+        <Pressable
+          testID="customization-toolbar-collapse-toggle"
+          accessibilityRole="button"
+          accessibilityLabel={t("customization.expandBar")}
+          onPress={() => setCollapsed(false)}
+          className="h-9 w-9 items-center justify-center rounded-full border border-emerald-500/40 bg-white/95 shadow-xl dark:border-emerald-400/35 dark:bg-zinc-900/95"
+        >
+          <Ionicons
+            name="chevron-down"
+            size={18}
+            color={secondaryIconColor}
+          />
+        </Pressable>
+      </View>
+    );
+  }
 
   return (
     <View
@@ -200,9 +245,54 @@ export const EditModeToolbar = ({
             </Text>
           </View>
         </View>
-        {hasUnsavedChanges ? (
-          <View className="h-2 w-2 rounded-full bg-amber-500" />
-        ) : null}
+        <View className="flex-row items-center gap-1.5">
+          {canUndo ? (
+            <Pressable
+              testID="customization-toolbar-undo"
+              accessibilityRole="button"
+              accessibilityLabel={t("customization.undo")}
+              disabled={isSaving}
+              onPress={onUndo}
+              className="h-8 w-8 items-center justify-center rounded-xl border border-gray-300 bg-gray-100 dark:border-zinc-700 dark:bg-zinc-800"
+            >
+              <Ionicons
+                name="arrow-undo-outline"
+                size={15}
+                color={secondaryIconColor}
+                style={isRTL ? { transform: [{ scaleX: -1 }] } : undefined}
+              />
+            </Pressable>
+          ) : null}
+          {canRedo ? (
+            <Pressable
+              testID="customization-toolbar-redo"
+              accessibilityRole="button"
+              accessibilityLabel={t("customization.redo")}
+              disabled={isSaving}
+              onPress={onRedo}
+              className="h-8 w-8 items-center justify-center rounded-xl border border-gray-300 bg-gray-100 dark:border-zinc-700 dark:bg-zinc-800"
+            >
+              <Ionicons
+                name="arrow-redo-outline"
+                size={15}
+                color={secondaryIconColor}
+                style={isRTL ? { transform: [{ scaleX: -1 }] } : undefined}
+              />
+            </Pressable>
+          ) : null}
+          {hasUnsavedChanges ? (
+            <View className="h-2 w-2 rounded-full bg-amber-500" />
+          ) : null}
+          <Pressable
+            testID="customization-toolbar-collapse-toggle"
+            accessibilityRole="button"
+            accessibilityLabel={t("customization.collapseBar")}
+            onPress={() => setCollapsed(true)}
+            className="h-8 w-8 items-center justify-center rounded-full bg-gray-100 dark:bg-zinc-800"
+          >
+            <Ionicons name="chevron-up" size={18} color="#71717a" />
+          </Pressable>
+        </View>
       </View>
 
       <View className="flex-row flex-wrap items-center justify-between gap-1.5">
@@ -289,18 +379,79 @@ export const EditModeToolbar = ({
   );
 };
 
+export const ItemActionsCollapseButton = () => {
+  const collapse = useContext(ItemActionsCollapseSetterContext);
+  const { t } = useTranslation();
+  return (
+    <Pressable
+      testID="customization-item-actions-collapse-toggle"
+      accessibilityRole="button"
+      accessibilityLabel={t("customization.collapseBar")}
+      onPress={() => collapse?.()}
+      className="h-8 w-8 items-center justify-center rounded-full bg-gray-100 dark:bg-zinc-800"
+    >
+      <Ionicons name="chevron-up" size={18} color="#71717a" />
+    </Pressable>
+  );
+};
+
+const ItemActionsSlot = ({
+  content,
+  isRTL,
+}: {
+  content: ReactNode;
+  isRTL: boolean;
+}) => {
+  const { t } = useTranslation();
+  const [isCollapsed, setCollapsed] = useState(false);
+  const handleCollapse = useCallback(() => setCollapsed(true), []);
+
+  if (!content) return null;
+  if (isCollapsed) {
+    return (
+      <View
+        testID="customization-item-action-bar"
+        style={{ direction: isRTL ? "rtl" : "ltr" }}
+        className="mx-3 mb-2 self-end"
+      >
+        <Pressable
+          testID="customization-item-actions-collapse-toggle"
+          accessibilityRole="button"
+          accessibilityLabel={t("customization.expandBar")}
+          onPress={() => setCollapsed(false)}
+          className="h-9 w-9 items-center justify-center rounded-full border border-emerald-500/40 bg-white/95 shadow-xl dark:border-emerald-400/35 dark:bg-zinc-900/95"
+        >
+          <Ionicons name="chevron-down" size={18} color="#71717a" />
+        </Pressable>
+      </View>
+    );
+  }
+  return (
+    <ItemActionsCollapseSetterContext.Provider value={handleCollapse}>
+      {content}
+    </ItemActionsCollapseSetterContext.Provider>
+  );
+};
+
 export const CustomizationToolbarSlot = () => {
   const context = useCustomizationToolbarContext();
+  const { i18n } = useTranslation();
+  const isRTL = i18n.dir() === "rtl";
   if (!context?.activeToolbar) return null;
   const actions =
     context.activeItemActions?.screenId === context.activeToolbar.screenId
       ? context.activeItemActions.content
       : null;
   return (
-    <>
-      {actions}
+    <View
+      key={context.activeToolbar.screenId}
+      pointerEvents="box-none"
+      style={{ direction: isRTL ? "rtl" : "ltr" }}
+      className="w-full"
+    >
+      <ItemActionsSlot content={actions} isRTL={isRTL} />
       <EditModeToolbar {...context.activeToolbar} />
-    </>
+    </View>
   );
 };
 

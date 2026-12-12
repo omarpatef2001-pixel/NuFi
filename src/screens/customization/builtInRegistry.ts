@@ -77,6 +77,7 @@ const widget = (
     dataSources?: string[];
     actions?: AddonAction[];
     presentation?: "inline" | "floating";
+    columns?: Partial<Record<WidgetSize, number>>;
     minHeight?: number;
     locked?: boolean;
     targetScreens?: CustomizationScreenId[];
@@ -96,7 +97,8 @@ const widget = (
     columns: Object.fromEntries(
       options.supportedSizes.map((size) => [
         size,
-        size === "compact" ? 4 : size === "half" ? 10 : GRID_COLUMNS,
+        options.columns?.[size] ??
+          (size === "compact" ? 4 : size === "half" ? 10 : GRID_COLUMNS),
       ]),
     ),
     ...(options.minHeight !== undefined
@@ -118,6 +120,38 @@ const widget = (
 });
 
 const builtInWidgets: CustomizableWidget[] = [
+  widget(
+    "navigation.meal_history",
+    "navigation.mealHistory",
+    "home",
+    "action_button",
+    "home.mealHistory",
+    {
+      defaultSize: "compact",
+      supportedSizes: ["compact"],
+      columns: { compact: 2 },
+      capabilities: ["nutrition.meals.read"],
+      dataSources: ["nutrition.meals"],
+      minHeight: 40,
+      targetScreens: ["home", "meal_history"],
+    },
+  ),
+  widget(
+    "addons_store.shortcut",
+    "addonsStore.title",
+    "home",
+    "action_button",
+    "home.addonStore",
+    {
+      defaultSize: "compact",
+      supportedSizes: ["compact"],
+      columns: { compact: 2 },
+      capabilities: ["settings.addons.open"],
+      presentation: "inline",
+      minHeight: 40,
+      targetScreens: ["home", "addons_store"],
+    },
+  ),
   widget(
     "daily_targets.summary",
     "customization.widgets.dailyTargets",
@@ -244,7 +278,8 @@ const builtInWidgets: CustomizableWidget[] = [
       supportedSizes: ["compact"],
       capabilities: ["voice.capture"],
       dataSources: ["nutrition.food_catalog"],
-      presentation: "floating",
+      presentation: "inline",
+      minHeight: 65,
     },
   ),
   widget(
@@ -368,34 +403,6 @@ const builtInWidgets: CustomizableWidget[] = [
       capabilities: ["auth.logout"],
       locked: true,
       minHeight: 72,
-    },
-  ),
-  widget(
-    "navigation.meal_history",
-    "home.MEALS",
-    "meal_history",
-    "interactive_screen",
-    "home.mealHistory",
-    {
-      defaultSize: "full",
-      supportedSizes: ["full"],
-      capabilities: ["nutrition.meals.read"],
-      dataSources: ["nutrition.meals"],
-      targetScreens: ["home", "meal_history"],
-    },
-  ),
-  widget(
-    "navigation.addon_store",
-    "addonsStore.title",
-    "addons_store",
-    "action_button",
-    "home.addonStore",
-    {
-      defaultSize: "full",
-      supportedSizes: ["full"],
-      capabilities: ["settings.addons.open"],
-      presentation: "floating",
-      targetScreens: ["home", "addons_store"],
     },
   ),
   widget(
@@ -631,6 +638,7 @@ const LEGACY_BUILTIN_WIDGET_IDS: Record<string, string> = {
   "home.activities": "activities_tracker.overview",
   "home.dateSelector": "calendar_selector.slider",
   "home.voiceInput": "voice_input.floating_mic",
+  "navigation.addon_store": "addons_store.shortcut",
   "foods.search": "food_search.input",
   "foods.results": "food_search.results",
   "transformation.timeline": "transformation_tracker.timeline",
@@ -798,6 +806,10 @@ export const createDefaultLayout = (
   const widgetMap = new Map(widgets.map((item) => [item.id, item]));
   const items = widgets.map((item, order) => {
     const span = getWidgetGridSpan(item.defaultSize, item.sizing, grid);
+    const defaultCol =
+      item.id === "addons_store.shortcut"
+        ? Math.max(0, grid.columns - span.colSpan)
+        : 0;
     return {
       instanceId: `${item.id}:default`,
       widgetId: item.id,
@@ -808,7 +820,7 @@ export const createDefaultLayout = (
       order,
       locked: item.locked,
       row: 0,
-      col: 0,
+      col: defaultCol,
       colSpan: span.colSpan,
       rowSpan: span.rowSpan,
       sizing: item.sizing,
@@ -819,7 +831,27 @@ export const createDefaultLayout = (
       integration: item.integration,
     };
   });
-  return normalizeGridLayout(items, widgetMap, grid);
+  const normalized = normalizeGridLayout(items, widgetMap, grid);
+  if (screenId === "home") {
+    const micItem = normalized.find(
+      (item) => item.widgetId === "voice_input.floating_mic",
+    );
+    if (micItem) {
+      const micSpan = micItem.colSpan ?? 4;
+      const micRow = micItem.row ?? 0;
+      const hasRowCompanion = normalized.some(
+        (item) =>
+          item.instanceId !== micItem.instanceId &&
+          item.visible &&
+          (item.row ?? 0) < micRow + (micItem.rowSpan ?? 1) &&
+          (item.row ?? 0) + (item.rowSpan ?? 1) > micRow,
+      );
+      if (!hasRowCompanion) {
+        micItem.col = Math.max(0, grid.columns - micSpan);
+      }
+    }
+  }
+  return normalized;
 };
 
 export const getWidgetSize = (

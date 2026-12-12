@@ -614,4 +614,131 @@ describe("customization layouts", () => {
     );
     expect(rescaledSecond.row).toBeGreaterThan(rescaledFirst.row!);
   });
+
+  it("uses measured rendered spans in moveGridItem so open space does not shift other items", () => {
+    const oversized = {
+      ...makeWidget("oversized.banner", "oversized.banner", {
+        defaultSize: "full",
+        supportedSizes: ["full"],
+      }),
+      sizing: {
+        defaultSize: "full" as const,
+        supportedSizes: ["full" as const],
+        resizable: false,
+        minHeight: 120,
+      },
+    };
+    const compact = makeWidget("compact.card", "compact.card", {
+      defaultSize: "compact",
+      supportedSizes: ["compact"],
+    });
+    const first = store.getState().addItem("home", oversized);
+    const second = store.getState().addItem("home", compact);
+    expect(first.status).toBe("added");
+    expect(second.status).toBe("added");
+    if (first.status !== "added" || second.status !== "added") return;
+
+    store.getState().beginEditing();
+    const draftBefore = store.getState().draftLayouts?.home;
+
+    // Actual rendered banner is only 2 rows tall (instead of manual minHeight 5 rows)
+    store.getState().setMeasuredItemSpan("home", first.item.instanceId, {
+      colSpan: 18,
+      rowSpan: 2,
+    });
+    // Updating measured spans must not dirty draftLayouts before an actual edit
+    expect(store.getState().draftLayouts?.home).toEqual(draftBefore);
+
+    // Moving compact card directly below the rendered 2-row banner (at row 2) leaves banner untouched at row 0
+    expect(
+      store.getState().moveGridItem("home", second.item.instanceId, 2, 0, compact),
+    ).toBe(true);
+    const updatedBanner = store
+      .getState()
+      .draftLayouts?.home.find((entry) => entry.instanceId === first.item.instanceId);
+    const updatedCompact = store
+      .getState()
+      .draftLayouts?.home.find((entry) => entry.instanceId === second.item.instanceId);
+    expect(updatedBanner?.row).toBe(0);
+    expect(updatedCompact?.row).toBe(2);
+  });
+
+  it("tracks draft undo/redo history, ignores no-ops, and clears redo when editing after undo", () => {
+    const first = makeWidget("alpha.one", "alpha.one", {
+      defaultSize: "compact",
+      supportedSizes: ["compact", "half"],
+    });
+    const second = makeWidget("beta.two", "beta.two", {
+      defaultSize: "compact",
+      supportedSizes: ["compact"],
+    });
+    const addedFirst = store.getState().addItem("home", first);
+    const addedSecond = store.getState().addItem("home", second);
+    expect(addedFirst.status).toBe("added");
+    expect(addedSecond.status).toBe("added");
+    if (addedFirst.status !== "added" || addedSecond.status !== "added") return;
+
+    store.getState().beginEditing();
+    expect(store.getState().draftHistory.home).toBeUndefined();
+
+    // No-op move at boundary (already at 0,0) does not create undo/redo steps
+    store.getState().moveGridItem("home", addedFirst.item.instanceId, 0, 0, first);
+    expect(store.getState().draftHistory.home).toBeUndefined();
+
+    // Step 1: move second item
+    store.getState().moveGridItem("home", addedSecond.item.instanceId, 1, 2, second);
+    expect(store.getState().draftHistory.home.past).toHaveLength(1);
+    expect(store.getState().draftHistory.home.future).toHaveLength(0);
+
+    // Step 2: resize first item
+    store.getState().resizeGridItem("home", addedFirst.item.instanceId, "half", first);
+    expect(store.getState().draftHistory.home.past).toHaveLength(2);
+    expect(store.getState().draftHistory.home.future).toHaveLength(0);
+
+    // Undo Step 2
+    store.getState().undoDraft("home");
+    expect(store.getState().draftHistory.home.past).toHaveLength(1);
+    expect(store.getState().draftHistory.home.future).toHaveLength(1);
+    expect(
+      store
+        .getState()
+        .draftLayouts?.home.find((e) => e.instanceId === addedFirst.item.instanceId)
+        ?.size,
+    ).toBe("compact");
+
+    // Redo Step 2 restores it
+    store.getState().redoDraft("home");
+    expect(store.getState().draftHistory.home.past).toHaveLength(2);
+    expect(store.getState().draftHistory.home.future).toHaveLength(0);
+    expect(
+      store
+        .getState()
+        .draftLayouts?.home.find((e) => e.instanceId === addedFirst.item.instanceId)
+        ?.size,
+    ).toBe("half");
+
+    // Undo Step 2 again, then make a new edit -> future (redo stack) must clear
+    store.getState().undoDraft("home");
+    expect(store.getState().draftHistory.home.future).toHaveLength(1);
+
+    store.getState().moveGridItem("home", addedSecond.item.instanceId, 2, 4, second);
+    expect(store.getState().draftHistory.home.future).toHaveLength(0);
+    expect(store.getState().draftHistory.home.past).toHaveLength(2);
+
+    // Undo all steps back to initial state
+    store.getState().undoDraft("home");
+    store.getState().undoDraft("home");
+    expect(store.getState().draftHistory.home.past).toHaveLength(0);
+    expect(store.getState().draftHistory.home.future).toHaveLength(2);
+
+    // Resetting draft screen is also undoable, and exiting clears history
+    store.getState().resetDraftScreen("home");
+    expect(store.getState().draftHistory.home.past).toHaveLength(1);
+    expect(store.getState().draftHistory.home.future).toHaveLength(0);
+    store.getState().undoDraft("home");
+    expect(store.getState().draftLayouts?.home).toHaveLength(2);
+
+    store.getState().saveEditing();
+    expect(store.getState().draftHistory).toEqual({});
+  });
 });

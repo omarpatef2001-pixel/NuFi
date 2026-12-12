@@ -10,16 +10,17 @@ const AuthLayout = () => {
     <CustomizationToolbarProvider>
       <Tabs
         tabBar={(props) => <BottomBar {...props} />}
-      screenOptions={{
+        backBehavior="history"
+        screenOptions={{
         headerShown: false,
         headerShadowVisible: false,
         headerTitleAlign: "center",
 
         headerLeftContainerStyle: {
-          paddingLeft: 8,
+          paddingStart: 8,
         },
         headerRightContainerStyle: {
-          paddingRight: 8,
+          paddingEnd: 8,
         },
         headerStyle: {
           backgroundColor: "transparent",

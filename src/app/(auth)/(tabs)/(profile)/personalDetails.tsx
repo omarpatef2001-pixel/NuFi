@@ -75,7 +75,7 @@ const Section = ({
         />
       )}
       {rightComponent && (
-        <View className="absolute right-0">{rightComponent}</View>
+        <View className="absolute end-0">{rightComponent}</View>
       )}
     </Pressable>
   );
@@ -83,7 +83,9 @@ const Section = ({
 
 const PersonalDetailsScreen = () => {
   const { me } = useMe();
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const chevronIcon =
+    i18n.dir() === "rtl" ? "chevron-back" : "chevron-forward";
   const isGuest = Storage.getItem("IS_GUEST") === "true";
   const profile: User = me ?? {
     email: "",
@@ -158,14 +160,14 @@ const PersonalDetailsScreen = () => {
             <Section
               leftIcon="person-outline"
               text={t("profile.UPDATE_PROFILE")}
-              rightIcon="chevron-forward"
+              rightIcon={chevronIcon}
               onPress={() => router.push("/update")}
             />
             <Separator />
             <Section
               leftIcon="bar-chart-outline"
               text={t("profile.WEIGHT_HISTORY")}
-              rightIcon="chevron-forward"
+              rightIcon={chevronIcon}
               onPress={() => router.push("/weight")}
             />
           </Container>

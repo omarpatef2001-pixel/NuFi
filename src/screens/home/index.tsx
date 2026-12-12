@@ -98,6 +98,36 @@ const Home = () => {
   const renderWidget = (item: LayoutItem) => {
     const descriptor = widgets.find((widget) => widget.id === item.widgetId);
     const component = descriptor?.integration?.component;
+    if (component === "home.mealHistory") {
+      return (
+        <View
+          testID="home-header-meal-history-button"
+          className="self-start rounded-full"
+        >
+          <IconButton
+            onPress={() => {
+              router.push("/(auth)/(tabs)/(home)/mealHistory");
+            }}
+            icon={
+              <Ionicons name="calendar-outline" size={24} color={iconColor} />
+            }
+          />
+        </View>
+      );
+    }
+    if (component === "home.addonStore") {
+      return (
+        <View
+          testID="home-header-addons-store-button"
+          className="self-start rounded-full"
+        >
+          <IconButton
+            onPress={() => router.push("/(auth)/(tabs)/(home)/addonsStore")}
+            icon={<Ionicons name="cloud-outline" size={22} color={iconColor} />}
+          />
+        </View>
+      );
+    }
     if (component === "home.dailyTargets") {
       return (
         <View className="flex-row items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50/90 px-3.5 py-2 dark:border-emerald-900/40 dark:bg-emerald-950/40">
@@ -175,6 +205,16 @@ const Home = () => {
         </View>
       );
     }
+    if (component === "home.voiceInput") {
+      return (
+        <View
+          testID="home-voice-mic-button"
+          className="self-start rounded-full"
+        >
+          <VoiceMicButton inline />
+        </View>
+      );
+    }
     const addon = descriptor?.installedWidget;
     return addon ? (
       <DynamicAddonRenderer
@@ -193,21 +233,6 @@ const Home = () => {
       edges={["top"]}
       className="flex-1 bg-gray-50 dark:bg-zinc-950"
     >
-      <View className="flex-row items-center justify-between px-4 pb-1 pt-1">
-        <IconButton
-          onPress={() => {
-            router.push("/(auth)/(tabs)/(home)/mealHistory");
-          }}
-          icon={
-            <Ionicons name="calendar-outline" size={24} color={iconColor} />
-          }
-        />
-        <IconButton
-          onPress={() => router.push("/(auth)/(tabs)/(home)/addonsStore")}
-          icon={<Ionicons name="cloud-outline" size={22} color={iconColor} />}
-        />
-      </View>
-
       <ScreenView scrollable bounces>
         <View
           className={
@@ -219,20 +244,12 @@ const Home = () => {
           <InstalledAddonPlacements screenId="home" />
           <CustomizableScreenLayout
             screenId="home"
-            items={layout.filter(
-              (item) => item.widgetId !== "voice_input.floating_mic",
-            )}
+            items={layout}
             widgets={widgets}
             renderItem={renderWidget}
           />
         </View>
       </ScreenView>
-
-      {layout.some(
-        (item) => item.widgetId === "voice_input.floating_mic" && item.visible,
-      ) && customize !== "1" ? (
-        <VoiceMicButton />
-      ) : null}
     </SafeAreaView>
   );
 };

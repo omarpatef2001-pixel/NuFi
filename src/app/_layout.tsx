@@ -12,6 +12,7 @@ import React, { useEffect } from "react";
 import { LanguageProvider } from "../i18n/LanguageProvider";
 import Storage from "../storage";
 import { View } from "react-native";
+import StackHeaderBackButton from "../components/StackHeaderBackButton";
 import {
   configureReanimatedLogger,
   ReanimatedLogLevel,
@@ -65,6 +66,7 @@ const InitialLayout = () => {
               backgroundColor: isDark ? "#000000" : "#ffffff",
             },
             headerTintColor: isDark ? "#ffffff" : "#000000",
+            headerLeft: (props) => <StackHeaderBackButton {...props} />,
             contentStyle: {
               backgroundColor: isDark ? "#000000" : "#ffffff",
             },
@@ -94,6 +96,7 @@ const InitialLayout = () => {
               headerTitle: "",
               gestureEnabled: false,
               headerBackVisible: false,
+              headerLeft: () => null,
             }}
           />
           <Stack.Screen

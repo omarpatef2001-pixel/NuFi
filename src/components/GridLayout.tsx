@@ -1,13 +1,19 @@
 import type { ReactNode } from "react";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { Pressable, View, useWindowDimensions } from "react-native";
 import { useTranslation } from "react-i18next";
 import type { LayoutItem } from "@/src/store/customizationStore";
+import {
+  computeGridSpanFromBounds,
+  hasMeaningfulBoundsChange,
+  type MeasuredElementInfo,
+} from "@/src/utils/itemBounds";
 import {
   GRID_COLUMNS,
   GRID_ROWS,
   GRID_RESOLUTIONS,
   type GridDimensions,
+  type GridSpan,
   getLayoutItemGridSpan,
   gridItemsOverlap,
   resolveGridDropWithPush,
@@ -26,6 +32,7 @@ interface GridLayoutProps {
   onSelectItem?: (item: LayoutItem | null) => void;
   canMoveItem?: (item: LayoutItem) => boolean;
   onMoveItem?: (item: LayoutItem, row: number, col: number) => boolean;
+  onMeasuredSpanChange?: (item: LayoutItem, span: GridSpan) => void;
 }
 
 interface DragPreviewState {
@@ -50,6 +57,7 @@ const GridLayout = ({
   onSelectItem,
   canMoveItem,
   onMoveItem,
+  onMeasuredSpanChange,
 }: GridLayoutProps) => {
   const { width, height: windowHeight } = useWindowDimensions();
   const { i18n, t } = useTranslation();
@@ -58,12 +66,19 @@ const GridLayout = ({
   const [measuredHeights, setMeasuredHeights] = useState<
     Record<string, number>
   >({});
+  const [measuredElements, setMeasuredElements] = useState<
+    Record<string, MeasuredElementInfo>
+  >({});
   const [dragPreview, setDragPreview] = useState<DragPreviewState | null>(null);
+  const activeDragInstanceRef = useRef<string | null>(null);
+  const lastReportedSpansRef = useRef<Record<string, GridSpan>>({});
 
-  const rowHeight = Math.max(
-    22,
-    Math.min(28, Math.round((windowHeight - 160) / GRID_ROWS)),
-  ) * (GRID_COLUMNS / grid.columns);
+  const rowHeight =
+    Math.max(
+      22,
+      Math.min(28, Math.round((windowHeight - 160) / GRID_ROWS)),
+    ) *
+    (GRID_COLUMNS / grid.columns);
   const cellWidth = containerWidth / grid.columns;
 
   const visibleItems = useMemo(
@@ -74,8 +89,36 @@ const GridLayout = ({
     [items],
   );
 
+  const effectiveSpansById = useMemo(() => {
+    const map: Record<string, GridSpan> = {};
+    for (const item of visibleItems) {
+      const baseSpan = getClampedItemSpan(item, grid);
+      const measured = measuredElements[item.instanceId];
+      map[item.instanceId] = measured
+        ? computeGridSpanFromBounds(
+            measured.bounds,
+            cellWidth,
+            rowHeight,
+            baseSpan,
+            grid,
+            measured.isIntrinsicWidth,
+          )
+        : baseSpan;
+    }
+    return map;
+  }, [cellWidth, grid, measuredElements, rowHeight, visibleItems]);
+
   const rowCount = visibleItems.reduce(
-    (max, item) => Math.max(max, (item.row ?? 0) + (item.rowSpan ?? 1)),
+    (max, item) =>
+      Math.max(
+        max,
+        (item.row ?? 0) +
+          (editMode
+            ? (effectiveSpansById[item.instanceId]?.rowSpan ??
+              item.rowSpan ??
+              1)
+            : (item.rowSpan ?? 1)),
+      ),
     0,
   );
   const previewRowCount = dragPreview
@@ -84,8 +127,10 @@ const GridLayout = ({
         ...dragPreview.pushedItems.map(
           (pushed) =>
             pushed.row +
-            (visibleItems.find((item) => item.instanceId === pushed.instanceId)
-              ?.rowSpan ?? 1),
+            (effectiveSpansById[pushed.instanceId]?.rowSpan ??
+              visibleItems.find((item) => item.instanceId === pushed.instanceId)
+                ?.rowSpan ??
+              1),
         ),
       )
     : 0;
@@ -95,7 +140,8 @@ const GridLayout = ({
 
   const resolveDropForItem = useCallback(
     (item: LayoutItem, targetRow: number, targetCol: number) => {
-      const span = getClampedItemSpan(item, grid);
+      const span =
+        effectiveSpansById[item.instanceId] ?? getClampedItemSpan(item, grid);
       const hoveredPos = snapToGridPosition(targetRow, targetCol, span, grid);
       const hovered: GridCell = { ...hoveredPos, ...span };
       const occupied = visibleItems
@@ -104,7 +150,8 @@ const GridLayout = ({
           instanceId: entry.instanceId,
           row: Math.max(0, entry.row ?? 0),
           col: Math.max(0, entry.col ?? 0),
-          ...getClampedItemSpan(entry, grid),
+          ...(effectiveSpansById[entry.instanceId] ??
+            getClampedItemSpan(entry, grid)),
         }));
       const hasCollision = occupied.some((entry) =>
         gridItemsOverlap(hovered, entry),
@@ -125,11 +172,20 @@ const GridLayout = ({
         pushedItems,
       };
     },
-    [grid, visibleItems],
+    [effectiveSpansById, grid, visibleItems],
+  );
+
+  const resolveTarget = useCallback(
+    (item: LayoutItem, targetRow: number, targetCol: number) => {
+      const { resolved } = resolveDropForItem(item, targetRow, targetCol);
+      return { row: resolved.row, col: resolved.col };
+    },
+    [resolveDropForItem],
   );
 
   const handleDragPreview = useCallback(
     (item: LayoutItem, row: number, col: number) => {
+      activeDragInstanceRef.current = item.instanceId;
       const next = resolveDropForItem(item, row, col);
       setDragPreview((current) => {
         if (
@@ -163,8 +219,58 @@ const GridLayout = ({
   );
 
   const handleDragEnd = useCallback(() => {
+    activeDragInstanceRef.current = null;
     setDragPreview(null);
   }, []);
+
+  const handleItemBoundsChange = useCallback(
+    (instanceId: string, info: MeasuredElementInfo | null) => {
+      if (activeDragInstanceRef.current === instanceId) return;
+
+      setMeasuredElements((current) => {
+        const previous = current[instanceId];
+        if (!info) {
+          if (!previous) return current;
+          const next = { ...current };
+          delete next[instanceId];
+          return next;
+        }
+        if (
+          previous &&
+          !hasMeaningfulBoundsChange(previous.bounds, info.bounds, 0.5) &&
+          previous.isIntrinsicWidth === info.isIntrinsicWidth
+        ) {
+          return current;
+        }
+        return { ...current, [instanceId]: info };
+      });
+
+      const targetItem = visibleItems.find(
+        (entry) => entry.instanceId === instanceId,
+      );
+      if (!targetItem || !info) return;
+
+      const baseSpan = getClampedItemSpan(targetItem, grid);
+      const nextSpan = computeGridSpanFromBounds(
+        info.bounds,
+        cellWidth,
+        rowHeight,
+        baseSpan,
+        grid,
+        info.isIntrinsicWidth,
+      );
+      const prevSpan = lastReportedSpansRef.current[instanceId];
+      if (
+        !prevSpan ||
+        prevSpan.colSpan !== nextSpan.colSpan ||
+        prevSpan.rowSpan !== nextSpan.rowSpan
+      ) {
+        lastReportedSpansRef.current[instanceId] = nextSpan;
+        onMeasuredSpanChange?.(targetItem, nextSpan);
+      }
+    },
+    [cellWidth, grid, onMeasuredSpanChange, rowHeight, visibleItems],
+  );
 
   const normalRowOffsets = useMemo(() => {
     const offsets = new Array<number>(rowCount + 1).fill(0);
@@ -213,6 +319,7 @@ const GridLayout = ({
     <View
       testID={editMode ? "grid-layout-edit" : "grid-layout-normal"}
       style={{
+        direction: isRTL ? "rtl" : "ltr",
         height: containerHeight,
         position: "relative",
         width: "100%",
@@ -224,8 +331,9 @@ const GridLayout = ({
           : null),
       }}
       onLayout={(event) => {
-        const nextWidth = event.nativeEvent.layout.width;
-        if (nextWidth > 0 && nextWidth !== containerWidth) {
+        if (activeDragInstanceRef.current) return;
+        const nextWidth = Math.round(event.nativeEvent.layout.width);
+        if (nextWidth > 0 && Math.abs(nextWidth - containerWidth) >= 1) {
           setContainerWidth(nextWidth);
         }
       }}
@@ -329,7 +437,9 @@ const GridLayout = ({
       ) : null}
 
       {visibleItems.map((item) => {
-        const { colSpan, rowSpan } = getClampedItemSpan(item, grid);
+        const span =
+          effectiveSpansById[item.instanceId] ?? getClampedItemSpan(item, grid);
+        const { colSpan, rowSpan } = span;
         const previewedPosition = dragPreview?.pushedItems.find(
           (pushed) => pushed.instanceId === item.instanceId,
         );
@@ -359,18 +469,13 @@ const GridLayout = ({
               cellWidth={cellWidth}
               rowHeight={rowHeight}
               canMove={canMoveItem?.(item) ?? true}
+              effectiveSpan={span}
               style={editStyle}
-              resolveTarget={(it, targetRow, targetCol) => {
-                const { resolved } = resolveDropForItem(
-                  it,
-                  targetRow,
-                  targetCol,
-                );
-                return { row: resolved.row, col: resolved.col };
-              }}
+              resolveTarget={resolveTarget}
               onDragPreview={handleDragPreview}
               onDragEnd={handleDragEnd}
               onMove={onMoveItem}
+              onItemBoundsChange={handleItemBoundsChange}
             >
               {renderItem(item)}
             </CustomizableGridItem>
@@ -378,12 +483,14 @@ const GridLayout = ({
         }
 
         const normalTop = normalRowOffsets[Math.min(rowCount, row)] ?? 0;
-        const horizontalGap = colSpan < grid.columns ? 8 : 0;
+        const rawWidth = colSpan * cellWidth;
+        const horizontalGap =
+          col + colSpan < grid.columns && rawWidth > 56 ? 8 : 0;
         const normalStyle = {
           position: "absolute" as const,
           ...(isRTL ? { right: col * cellWidth } : { left: col * cellWidth }),
           top: normalTop,
-          width: Math.max(1, colSpan * cellWidth - horizontalGap),
+          width: Math.max(1, rawWidth - horizontalGap),
         };
 
         return (
@@ -394,7 +501,10 @@ const GridLayout = ({
               const nextHeight = Math.ceil(event.nativeEvent.layout.height);
               if (nextHeight <= 0) return;
               setMeasuredHeights((current) => {
-                if (current[item.instanceId] === nextHeight) return current;
+                const prev = current[item.instanceId];
+                if (typeof prev === "number" && Math.abs(prev - nextHeight) < 1) {
+                  return current;
+                }
                 return { ...current, [item.instanceId]: nextHeight };
               });
             }}

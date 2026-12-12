@@ -1,5 +1,6 @@
 import { Stack } from "expo-router/stack";
 import { useColorScheme } from "nativewind";
+import StackHeaderBackButton from "@/src/components/StackHeaderBackButton";
 
 const TransformationStackLayout = () => {
   const { colorScheme } = useColorScheme();
@@ -15,6 +16,7 @@ const TransformationStackLayout = () => {
           backgroundColor: isDark ? "#000000" : "#ffffff",
         },
         headerTintColor: isDark ? "#ffffff" : "#000000",
+        headerLeft: (props) => <StackHeaderBackButton {...props} />,
         contentStyle: {
           backgroundColor: isDark ? "#000000" : "#ffffff",
         },

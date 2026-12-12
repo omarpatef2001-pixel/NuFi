@@ -79,7 +79,9 @@ const Profile = () => {
   const { customize } = useLocalSearchParams<{ customize?: string }>();
   const { me, isLoading, isError } = useMe();
   const { colorScheme, setColorScheme } = useColorScheme();
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const chevronIcon =
+    i18n.dir() === "rtl" ? "chevron-back" : "chevron-forward";
   const deleteToken = useAuthStore((state) => state.deleteToken);
   const isGuest = Storage.getItem("IS_GUEST") === "true";
   const layout = useCustomizationStore(
@@ -148,7 +150,7 @@ const Profile = () => {
             <Section
               leftIcon="shield-checkmark-outline"
               text={t("profile.PERSONAL_INFORMATION")}
-              rightIcon="chevron-forward"
+              rightIcon={chevronIcon}
               onPress={() => router.push("/personalDetails" as any)}
             />
           </Container>
@@ -186,7 +188,7 @@ const Profile = () => {
             <Section
               leftIcon="grid-outline"
               text={t("profile.CUSTOMIZATION")}
-              rightIcon="chevron-forward"
+              rightIcon={chevronIcon}
               onPress={() => router.push("/customization")}
             />
           </Container>
@@ -201,7 +203,7 @@ const Profile = () => {
             <Section
               leftIcon="language-outline"
               text={t("profile.LANGUAGE")}
-              rightIcon="chevron-forward"
+              rightIcon={chevronIcon}
               onPress={() => router.push("/language")}
             />
           </Container>
@@ -216,7 +218,7 @@ const Profile = () => {
             <Section
               leftIcon="log-out-outline"
               text={t("profile.LOGOUT")}
-              rightIcon="chevron-forward"
+              rightIcon={chevronIcon}
               onPress={logout}
             />
           </Container>

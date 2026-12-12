@@ -16,8 +16,11 @@ import type { AddonRenderKind } from "@/src/utils/addonManager";
 import {
   GRID_RESOLUTIONS,
   findFirstAvailableGridSlot,
+  getEffectiveItemGridSpan,
   getLayoutItemGridSpan,
   getGridDimensions,
+  getGridScale,
+  getWidgetGridSpan,
   gridItemsOverlap,
   isGridPositionValid,
   normalizeGridLayout,
@@ -26,6 +29,7 @@ import {
   snapToGridPosition,
   type GridCell,
   type GridResolution,
+  type GridSpan,
 } from "@/src/utils/layoutGrid";
 
 export type CustomizationScreenId =
@@ -251,6 +255,26 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 const isGridResolution = (value: unknown): value is GridResolution =>
   value === "standard" || value === "highPrecision";
 
+const MAX_DRAFT_HISTORY = 100;
+
+export interface DraftHistoryEntry {
+  past: LayoutItem[][];
+  future: LayoutItem[][];
+}
+
+const cloneLayoutItems = (items: LayoutItem[]): LayoutItem[] =>
+  items.map((item) => ({
+    ...item,
+    ...(item.capabilities ? { capabilities: [...item.capabilities] } : null),
+    ...(item.dataSources ? { dataSources: [...item.dataSources] } : null),
+    ...(item.targetScreens
+      ? { targetScreens: [...item.targetScreens] }
+      : null),
+  }));
+
+const areLayoutListsEqual = (a: LayoutItem[], b: LayoutItem[]) =>
+  JSON.stringify(a) === JSON.stringify(b);
+
 const getWorkingLayouts = (state: CustomizationState) =>
   state.isEditing && state.draftLayouts
     ? state.draftLayouts
@@ -259,10 +283,33 @@ const getWorkingLayouts = (state: CustomizationState) =>
 const applyWorkingLayouts = (
   state: CustomizationState,
   layouts: Record<string, LayoutItem[]>,
-) =>
-  state.isEditing
-    ? { draftLayouts: layouts }
-    : { layouts };
+): Partial<CustomizationState> => {
+  if (!state.isEditing) {
+    return { layouts };
+  }
+  const previousLayouts = state.draftLayouts ?? state.layouts;
+  const nextHistory = { ...state.draftHistory };
+  let changedAny = false;
+  for (const [screenId, nextItems] of Object.entries(layouts)) {
+    const prevItems = previousLayouts[screenId] ?? [];
+    if (areLayoutListsEqual(prevItems, nextItems)) continue;
+    changedAny = true;
+    const entry = nextHistory[screenId] ?? { past: [], future: [] };
+    nextHistory[screenId] = {
+      past: [...entry.past, cloneLayoutItems(prevItems)].slice(
+        -MAX_DRAFT_HISTORY,
+      ),
+      future: [],
+    };
+  }
+  if (!changedAny) {
+    return {};
+  }
+  return {
+    draftLayouts: layouts,
+    draftHistory: nextHistory,
+  };
+};
 
 export const normalizePersistedLayouts = (
   persistedLayouts: unknown,
@@ -493,12 +540,21 @@ export interface CustomizationState {
   layouts: Record<string, LayoutItem[]>;
   gridResolution: GridResolution;
   draftLayouts: Record<string, LayoutItem[]> | null;
+  draftHistory: Record<string, DraftHistoryEntry>;
+  measuredSpans: Record<string, Record<string, GridSpan>>;
   isEditing: boolean;
   beginEditing: () => void;
   cancelEditing: () => void;
+  undoDraft: (screenId: string) => void;
+  redoDraft: (screenId: string) => void;
   sanitizeDraftLayouts: () => void;
   saveEditing: () => void;
   setGridResolution: (resolution: GridResolution) => void;
+  setMeasuredItemSpan: (
+    screenId: string,
+    instanceId: string,
+    span: GridSpan,
+  ) => void;
   resetDraftScreen: (screenId: string) => void;
   moveGridItem: (
     screenId: string,
@@ -563,14 +619,17 @@ export const createCustomizationStore = () =>
         layouts: defaultLayouts(),
         gridResolution: "standard",
         draftLayouts: null,
+        draftHistory: {},
+        measuredSpans: {},
         isEditing: false,
         beginEditing: () =>
           set((state) => ({
             isEditing: true,
+            draftHistory: {},
             draftLayouts: Object.fromEntries(
               Object.entries(state.layouts).map(([screenId, items]) => [
                 screenId,
-                items.map((item) => ({ ...item })),
+                cloneLayoutItems(items),
               ]),
             ),
           })),
@@ -578,6 +637,64 @@ export const createCustomizationStore = () =>
           set({
             isEditing: false,
             draftLayouts: null,
+            draftHistory: {},
+            measuredSpans: {},
+          }),
+        undoDraft: (screenId) =>
+          set((state) => {
+            if (!state.isEditing) return state;
+            const history = state.draftHistory[screenId];
+            if (!history || history.past.length === 0) return state;
+            const previousLayouts = state.draftLayouts ?? state.layouts;
+            const currentItems = previousLayouts[screenId] ?? [];
+            const restoredItems = cloneLayoutItems(
+              history.past[history.past.length - 1],
+            );
+            const nextMeasured = { ...state.measuredSpans };
+            delete nextMeasured[screenId];
+            return {
+              measuredSpans: nextMeasured,
+              draftLayouts: {
+                ...previousLayouts,
+                [screenId]: restoredItems,
+              },
+              draftHistory: {
+                ...state.draftHistory,
+                [screenId]: {
+                  past: history.past.slice(0, -1),
+                  future: [...history.future, cloneLayoutItems(currentItems)],
+                },
+              },
+            };
+          }),
+        redoDraft: (screenId) =>
+          set((state) => {
+            if (!state.isEditing) return state;
+            const history = state.draftHistory[screenId];
+            if (!history || history.future.length === 0) return state;
+            const previousLayouts = state.draftLayouts ?? state.layouts;
+            const currentItems = previousLayouts[screenId] ?? [];
+            const restoredItems = cloneLayoutItems(
+              history.future[history.future.length - 1],
+            );
+            const nextMeasured = { ...state.measuredSpans };
+            delete nextMeasured[screenId];
+            return {
+              measuredSpans: nextMeasured,
+              draftLayouts: {
+                ...previousLayouts,
+                [screenId]: restoredItems,
+              },
+              draftHistory: {
+                ...state.draftHistory,
+                [screenId]: {
+                  past: [...history.past, cloneLayoutItems(currentItems)].slice(
+                    -MAX_DRAFT_HISTORY,
+                  ),
+                  future: history.future.slice(0, -1),
+                },
+              },
+            };
           }),
         sanitizeDraftLayouts: () =>
           set((state) =>
@@ -599,10 +716,14 @@ export const createCustomizationStore = () =>
               ? {
                   layouts: sanitized,
                   draftLayouts: null,
+                  draftHistory: {},
+                  measuredSpans: {},
                   isEditing: false,
                 }
               : {
                   draftLayouts: null,
+                  draftHistory: {},
+                  measuredSpans: {},
                   isEditing: false,
                 };
           }),
@@ -616,32 +737,69 @@ export const createCustomizationStore = () =>
             return {
               gridResolution: resolution,
               layouts,
+              measuredSpans: {},
+              draftHistory: state.draftLayouts ? {} : state.draftHistory,
               draftLayouts: state.draftLayouts
                 ? rescaleLayouts(state.draftLayouts, ratio, resolution)
                 : null,
             };
           }),
+        setMeasuredItemSpan: (screenId, instanceId, span) =>
+          set((state) => {
+            const grid = getGridDimensions(state.gridResolution);
+            const nextSpan: GridSpan = {
+              colSpan: Math.min(grid.columns, Math.max(1, Math.round(span.colSpan))),
+              rowSpan: Math.min(grid.rows, Math.max(1, Math.round(span.rowSpan))),
+            };
+            const screenMeasured = state.measuredSpans[screenId];
+            const prev = screenMeasured?.[instanceId];
+            if (
+              prev &&
+              prev.colSpan === nextSpan.colSpan &&
+              prev.rowSpan === nextSpan.rowSpan
+            ) {
+              return state;
+            }
+            return {
+              measuredSpans: {
+                ...state.measuredSpans,
+                [screenId]: {
+                  ...(screenMeasured ?? {}),
+                  [instanceId]: nextSpan,
+                },
+              },
+            };
+          }),
         resetDraftScreen: (screenId) =>
-          set((state) => ({
-            draftLayouts: state.isEditing
-              ? {
-                  ...(state.draftLayouts ?? state.layouts),
-                  [screenId]: normalizeGridLayout(
-                    createDefaultLayout(
-                      screenId,
-                      getGridDimensions(state.gridResolution),
-                    ),
-                    new Map(
-                      getBuiltInWidgets(screenId).map((widget) => [
-                        widget.id,
-                        widget,
-                      ]),
-                    ),
-                    getGridDimensions(state.gridResolution),
-                  ),
-                }
-              : state.draftLayouts,
-          })),
+          set((state) => {
+            if (!state.isEditing) return state;
+            const grid = getGridDimensions(state.gridResolution);
+            const defaultItems = normalizeGridLayout(
+              createDefaultLayout(screenId, grid),
+              new Map(
+                getBuiltInWidgets(screenId).map((widget) => [
+                  widget.id,
+                  widget,
+                ]),
+              ),
+              grid,
+            );
+            const previousLayouts = getWorkingLayouts(state);
+            if (
+              areLayoutListsEqual(previousLayouts[screenId] ?? [], defaultItems)
+            ) {
+              return state;
+            }
+            const nextMeasured = { ...state.measuredSpans };
+            delete nextMeasured[screenId];
+            return {
+              measuredSpans: nextMeasured,
+              ...applyWorkingLayouts(state, {
+                ...previousLayouts,
+                [screenId]: defaultItems,
+              }),
+            };
+          }),
         addItem: (screenId, widget, placement) => {
           if (!isSupportedOnScreen(screenId, widget)) {
             return { status: "unsupported_screen" };
@@ -969,21 +1127,26 @@ export const createCustomizationStore = () =>
             });
           }),
         resetScreenToDefault: (screenId) =>
-          set((state) => ({
-            ...applyWorkingLayouts(state, {
-              ...getWorkingLayouts(state),
-              [screenId]: normalizeGridLayout(
-                createDefaultLayout(
-                  screenId,
+          set((state) => {
+            const nextMeasured = { ...state.measuredSpans };
+            delete nextMeasured[screenId];
+            return {
+              measuredSpans: nextMeasured,
+              ...applyWorkingLayouts(state, {
+                ...getWorkingLayouts(state),
+                [screenId]: normalizeGridLayout(
+                  createDefaultLayout(
+                    screenId,
+                    getGridDimensions(state.gridResolution),
+                  ),
+                  new Map(
+                    getBuiltInWidgets(screenId).map((entry) => [entry.id, entry]),
+                  ),
                   getGridDimensions(state.gridResolution),
                 ),
-                new Map(
-                  getBuiltInWidgets(screenId).map((entry) => [entry.id, entry]),
-                ),
-                getGridDimensions(state.gridResolution),
-              ),
-            }),
-          })),
+              }),
+            };
+          }),
         moveGridItem: (screenId, instanceId, row, col, widget) =>
           get().isEditing
             ? (() => {
@@ -1000,7 +1163,13 @@ export const createCustomizationStore = () =>
                     return state;
                   }
                   const grid = getGridDimensions(state.gridResolution);
-                  const span = getLayoutItemGridSpan(item, widget, grid);
+                  const screenMeasured = state.measuredSpans[screenId] ?? {};
+                  const span = getEffectiveItemGridSpan(
+                    item,
+                    widget,
+                    grid,
+                    screenMeasured[item.instanceId],
+                  );
                   const snapped = snapToGridPosition(row, col, span, grid);
                   const occupied = items
                     .filter((entry) => entry.instanceId !== instanceId)
@@ -1009,7 +1178,12 @@ export const createCustomizationStore = () =>
                       instanceId: entry.instanceId,
                       row: entry.row ?? 0,
                       col: entry.col ?? 0,
-                      ...getLayoutItemGridSpan(entry, undefined, grid),
+                      ...getEffectiveItemGridSpan(
+                        entry,
+                        undefined,
+                        grid,
+                        screenMeasured[entry.instanceId],
+                      ),
                     }));
                   const { position, pushedItems } = resolveGridDropWithPush(
                     snapped.row,
@@ -1073,7 +1247,12 @@ export const createCustomizationStore = () =>
             const resolvedSize = resolveSupportedSize(widget, size);
             const grid = getGridDimensions(state.gridResolution);
             const span = getLayoutItemGridSpan(
-              { ...item, size: resolvedSize },
+              {
+                ...item,
+                size: resolvedSize,
+                colSpan: undefined,
+                rowSpan: undefined,
+              },
               widget,
               grid,
             );
@@ -1081,49 +1260,195 @@ export const createCustomizationStore = () =>
             const col = item.col ?? 0;
             const snapped = snapToGridPosition(row, col, span, grid);
             const candidate: GridCell = { ...snapped, ...span };
+            const screenMeasured = state.measuredSpans[screenId] ?? {};
             const collision = items
               .filter((entry) => entry.instanceId !== instanceId && entry.visible)
               .some((entry) =>
                 gridItemsOverlap(candidate, {
                   row: entry.row ?? 0,
                   col: entry.col ?? 0,
-                  colSpan: entry.colSpan ?? 1,
-                  rowSpan: entry.rowSpan ?? 1,
+                  ...getEffectiveItemGridSpan(
+                    entry,
+                    undefined,
+                    grid,
+                    screenMeasured[entry.instanceId],
+                  ),
                 }),
               );
             if (collision) return state;
+            if (
+              item.size === resolvedSize &&
+              (item.row ?? 0) === snapped.row &&
+              (item.col ?? 0) === snapped.col &&
+              item.colSpan === span.colSpan &&
+              item.rowSpan === span.rowSpan
+            ) {
+              return state;
+            }
             resized = true;
-            return applyWorkingLayouts(state, {
-              ...working,
-              [screenId]: items.map((entry) =>
-                entry.instanceId === instanceId
-                  ? {
-                      ...entry,
-                      size: resolvedSize,
-                      row: snapped.row,
-                      col: snapped.col,
-                      colSpan: span.colSpan,
-                      rowSpan: span.rowSpan,
-                    }
-                  : entry,
-              ),
-            });
+            const nextScreenMeasured = { ...screenMeasured };
+            delete nextScreenMeasured[instanceId];
+            return {
+              measuredSpans: {
+                ...state.measuredSpans,
+                [screenId]: nextScreenMeasured,
+              },
+              ...applyWorkingLayouts(state, {
+                ...working,
+                [screenId]: items.map((entry) =>
+                  entry.instanceId === instanceId
+                    ? {
+                        ...entry,
+                        size: resolvedSize,
+                        row: snapped.row,
+                        col: snapped.col,
+                        colSpan: span.colSpan,
+                        rowSpan: span.rowSpan,
+                      }
+                    : entry,
+                ),
+              }),
+            };
           });
           return resized;
         },
         resetAllLayouts: () =>
           set((state) => ({
             layouts: defaultLayouts(state.gridResolution),
+            measuredSpans: {},
           })),
       }),
       {
         name: "customization-layouts",
+        version: 3,
         storage: createJSONStorage(() => ({
           getItem: () => Storage.getItem("CUSTOMIZATION_LAYOUTS") ?? null,
           setItem: (_name, value) =>
             Storage.setItem("CUSTOMIZATION_LAYOUTS", value),
           removeItem: () => Storage.removeItem("CUSTOMIZATION_LAYOUTS"),
         })),
+        migrate: (persistedState, version) => {
+          if (!isRecord(persistedState) || version >= 3) {
+            return persistedState as Partial<CustomizationState>;
+          }
+          if (!isRecord(persistedState.layouts)) {
+            return persistedState as Partial<CustomizationState>;
+          }
+          const rawHome = persistedState.layouts.home;
+          if (!Array.isArray(rawHome)) {
+            return persistedState as Partial<CustomizationState>;
+          }
+
+          const resolution = isGridResolution(persistedState.gridResolution)
+            ? persistedState.gridResolution
+            : "standard";
+          const grid = getGridDimensions(resolution);
+          const scale = getGridScale(grid);
+          const homeWidgets = getBuiltInWidgets("home");
+          let nextHome = rawHome;
+
+          if (version < 2) {
+            const mealHistoryWidget = homeWidgets.find(
+              (widget) => widget.id === "navigation.meal_history",
+            );
+            const addonStoreWidget = homeWidgets.find(
+              (widget) => widget.id === "addons_store.shortcut",
+            );
+            const existingIds = new Set(
+              nextHome
+                .map((entry) =>
+                  isRecord(entry) && typeof entry.widgetId === "string"
+                    ? canonicalizeBuiltinWidgetId(entry.widgetId)
+                    : null,
+                )
+                .filter((id): id is string => Boolean(id)),
+            );
+            const missingShortcuts: CustomizableWidget[] = [];
+            for (const widget of [mealHistoryWidget, addonStoreWidget]) {
+              if (widget && !existingIds.has(widget.id)) {
+                missingShortcuts.push(widget);
+              }
+            }
+            if (missingShortcuts.length > 0) {
+              const rowShift = 2 * scale;
+              const hasRowZeroConflict = nextHome.some(
+                (entry) =>
+                  isRecord(entry) &&
+                  entry.visible !== false &&
+                  (typeof entry.row !== "number" || entry.row < rowShift),
+              );
+              const shiftedHome = nextHome.map((entry, index) =>
+                isRecord(entry)
+                  ? {
+                      ...entry,
+                      row:
+                        (typeof entry.row === "number" ? entry.row : index) +
+                        (hasRowZeroConflict ? rowShift : 0),
+                      order:
+                        (typeof entry.order === "number"
+                          ? entry.order
+                          : index) + missingShortcuts.length,
+                    }
+                  : entry,
+              );
+              const prepended = missingShortcuts.map((widget, index) => {
+                const base = createLayoutItem(
+                  widget,
+                  index,
+                  `${widget.id}:default`,
+                  widget.defaultSize,
+                  grid,
+                );
+                const isTrailing = widget.id === "addons_store.shortcut";
+                return {
+                  ...base,
+                  row: 0,
+                  col: isTrailing
+                    ? Math.max(0, grid.columns - (base.colSpan ?? 2))
+                    : 0,
+                };
+              });
+              nextHome = [...prepended, ...shiftedHome];
+            }
+          }
+
+          if (version < 3) {
+            const micWidget = homeWidgets.find(
+              (widget) => widget.id === "voice_input.floating_mic",
+            );
+            const micSpan = micWidget
+              ? getWidgetGridSpan(micWidget.defaultSize, micWidget.sizing, grid)
+              : null;
+            if (micSpan) {
+              nextHome = nextHome.map((entry) => {
+                if (
+                  !isRecord(entry) ||
+                  canonicalizeBuiltinWidgetId(String(entry.widgetId ?? "")) !==
+                    "voice_input.floating_mic"
+                ) {
+                  return entry;
+                }
+                const wasSingleRow =
+                  entry.rowSpan === undefined || entry.rowSpan === 1;
+                return {
+                  ...entry,
+                  ...(wasSingleRow ? { rowSpan: micSpan.rowSpan } : null),
+                  ...(wasSingleRow && entry.col === 0
+                    ? { col: Math.max(0, grid.columns - micSpan.colSpan) }
+                    : null),
+                };
+              });
+            }
+          }
+
+          return {
+            ...persistedState,
+            layouts: {
+              ...persistedState.layouts,
+              home: nextHome,
+            },
+          } as Partial<CustomizationState>;
+        },
         merge: (persistedState, currentState) => {
           if (!isRecord(persistedState)) return currentState;
           const gridResolution = isGridResolution(persistedState.gridResolution)

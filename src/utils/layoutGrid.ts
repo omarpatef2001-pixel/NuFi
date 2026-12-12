@@ -148,6 +148,28 @@ export const getGridRowDeltaFromDrag = (
   return Math.round(deltaY / rowHeight);
 };
 
+export const getStabilizedGridDeltaFromDrag = (
+  deltaPx: number,
+  cellSize: number,
+  previousDeltaCells: number,
+  isReversed = false,
+  hysteresis = 0.15,
+): number => {
+  if (
+    !Number.isFinite(deltaPx) ||
+    !Number.isFinite(cellSize) ||
+    cellSize <= 0
+  ) {
+    return 0;
+  }
+  const rawCells = (deltaPx / cellSize) * (isReversed ? -1 : 1);
+  const safePrev = Number.isFinite(previousDeltaCells) ? previousDeltaCells : 0;
+  if (hysteresis > 0 && Math.abs(rawCells - safePrev) <= 0.5 + hysteresis) {
+    return safePrev;
+  }
+  return Math.round(rawCells);
+};
+
 const clampInteger = (value: unknown, fallback: number, minimum = 0) =>
   typeof value === "number" && Number.isInteger(value)
     ? Math.max(minimum, value)
@@ -197,19 +219,7 @@ export const getLayoutItemGridSpan = (
   grid: GridDimensions = GRID_RESOLUTIONS.standard,
 ): GridSpan => {
   const sizing = widget?.sizing ?? item.sizing;
-  if (sizing) {
-    const configured = getWidgetGridSpan(item.size, sizing, grid);
-    return {
-      ...configured,
-      rowSpan:
-        typeof item.rowSpan === "number" &&
-        Number.isInteger(item.rowSpan) &&
-        item.rowSpan > 0
-          ? Math.min(grid.rows, item.rowSpan)
-          : configured.rowSpan,
-    };
-  }
-  const fallback = getWidgetGridSpan(item.size, undefined, grid);
+  const fallback = getWidgetGridSpan(item.size, sizing, grid);
   return {
     colSpan:
       typeof item.colSpan === "number" &&
@@ -225,6 +235,27 @@ export const getLayoutItemGridSpan = (
         ? Math.min(grid.rows, item.rowSpan)
         : fallback.rowSpan,
   };
+};
+
+export const getEffectiveItemGridSpan = (
+  item: Pick<LayoutItem, "size" | "sizing" | "colSpan" | "rowSpan">,
+  widget?: CustomizableWidget,
+  grid: GridDimensions = GRID_RESOLUTIONS.standard,
+  measuredSpan?: GridSpan,
+): GridSpan => {
+  if (
+    measuredSpan &&
+    Number.isInteger(measuredSpan.colSpan) &&
+    Number.isInteger(measuredSpan.rowSpan) &&
+    measuredSpan.colSpan >= 1 &&
+    measuredSpan.rowSpan >= 1
+  ) {
+    return {
+      colSpan: Math.min(grid.columns, Math.max(1, measuredSpan.colSpan)),
+      rowSpan: Math.min(grid.rows, Math.max(1, measuredSpan.rowSpan)),
+    };
+  }
+  return getLayoutItemGridSpan(item, widget, grid);
 };
 
 export const isGridSpanValid = (

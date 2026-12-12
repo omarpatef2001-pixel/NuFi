@@ -89,7 +89,13 @@ const PhotoUploadWebScreen = () => {
           <Button
             label={translateText("Back")}
             disabled={isAnalyzing}
-            onPress={() => router.replace("/camera")}
+            onPress={() => {
+              if (typeof router.canGoBack === "function" ? router.canGoBack() : true) {
+                router.back();
+              } else {
+                router.replace("/camera");
+              }
+            }}
           />
         </View>
       </View>

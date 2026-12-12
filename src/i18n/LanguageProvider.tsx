@@ -7,6 +7,7 @@ import i18n, {
   useSelectedLanguage,
 } from "./index";
 import { I18nextProvider } from "react-i18next";
+import { LocaleProvider } from "expo-router";
 import { AppState, Platform, View } from "react-native";
 
 interface LanguageProviderProps {
@@ -15,11 +16,21 @@ interface LanguageProviderProps {
 
 function LanguageDirection({ children }: LanguageProviderProps) {
   const selectedLanguage = useSelectedLanguage();
-  const direction = selectedLanguage.toLowerCase().startsWith("ar")
-    ? "rtl"
-    : "ltr";
+  const isArabic = selectedLanguage.toLowerCase().startsWith("ar");
+  const direction = isArabic ? "rtl" : "ltr";
 
-  return <View style={{ flex: 1, direction }}>{children}</View>;
+  useEffect(() => {
+    if (Platform.OS === "web" && typeof document !== "undefined") {
+      document.documentElement.dir = direction;
+      document.documentElement.lang = isArabic ? "ar" : "en";
+    }
+  }, [direction, isArabic]);
+
+  return (
+    <LocaleProvider direction={direction}>
+      <View style={{ flex: 1, direction }}>{children}</View>
+    </LocaleProvider>
+  );
 }
 
 export function LanguageProvider({ children }: LanguageProviderProps) {

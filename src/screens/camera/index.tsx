@@ -11,8 +11,11 @@ import { router } from "expo-router";
 import { useEffect, useRef } from "react";
 import { Alert, Pressable, StyleSheet, Text, View } from "react-native";
 import Svg, { Rect } from "react-native-svg";
+import { useTranslation } from "react-i18next";
 
 const CameraScreen = () => {
+  const { t, i18n } = useTranslation();
+  const isRTL = i18n.dir() === "rtl";
   const cameraRef = useRef<CameraRef>(null);
   const device = useCameraDevice("back");
   const { hasPermission, requestPermission } = useCameraPermission();
@@ -49,6 +52,28 @@ const CameraScreen = () => {
 
   return (
     <View className="flex-1">
+      <Pressable
+        testID="camera-back-button"
+        accessibilityRole="button"
+        accessibilityLabel={t("General.BACK")}
+        onPress={() => {
+          if (typeof router.canGoBack === "function" ? router.canGoBack() : true) {
+            router.back();
+          } else {
+            router.replace("/(auth)/(tabs)/(foods)");
+          }
+        }}
+        className="absolute top-12 left-4 z-30 flex-row items-center gap-1 rounded-full bg-black/60 px-3 py-2"
+      >
+        <Ionicons
+          name={isRTL ? "arrow-forward" : "arrow-back"}
+          size={20}
+          color="#ffffff"
+        />
+        <Text className="text-xs font-semibold text-white">
+          {t("General.BACK")}
+        </Text>
+      </Pressable>
       {hasPermission && device ? (
         <Camera
           ref={cameraRef}

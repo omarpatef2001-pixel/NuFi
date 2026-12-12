@@ -198,7 +198,7 @@ const AiRecommendation = () => {
             height: "100%",
             position: "absolute",
             zIndex: 10,
-            left: 16,
+            start: 16,
           },
           scaleUpAnimatedStyle,
         ]}

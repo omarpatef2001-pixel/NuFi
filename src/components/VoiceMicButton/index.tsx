@@ -3,7 +3,6 @@ import {
   Alert,
   Platform,
   StyleSheet,
-  Text,
   TouchableOpacity,
   View,
 } from "react-native";
@@ -14,13 +13,8 @@ import {
 } from "expo-speech-recognition";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTranslation } from "react-i18next";
-import { useColorScheme } from "nativewind";
 
-import Storage from "@/src/storage";
-import {
-  getInstalledAddons,
-  getInstalledEmbeddedData,
-} from "@/src/utils/addonManager";
+import { getInstalledEmbeddedData } from "@/src/utils/addonManager";
 import { FOOD_CATALOG } from "@/src/mocks/foodCatalog";
 import { findFoodFromVoiceText, FoodItem } from "@/src/utils/voiceMatcher";
 import { insertMeal } from "@/src/utils/services";
@@ -37,22 +31,21 @@ const getFiniteNumber = (value: unknown): number => {
   return Number.isFinite(parsed) ? parsed : 0;
 };
 
-export const VoiceMicButton = () => {
+interface VoiceMicButtonProps {
+  inline?: boolean;
+}
+
+export const VoiceMicButton = ({ inline = false }: VoiceMicButtonProps) => {
   const { t, i18n } = useTranslation();
   const { responsiveSize } = useProportionalScale();
   const micSize = responsiveSize(65, { min: 56, max: 78 });
   const offset = responsiveSize(20, { min: 16, max: 28 });
-  const { colorScheme } = useColorScheme();
-  const isDark = colorScheme === "dark";
   const insets = useSafeAreaInsets();
   const [modalVisible, setModalVisible] = useState(false);
   const [spokenText, setSpokenText] = useState("");
   const [matchedFood, setMatchedFood] = useState<FoodItem | null>(null);
   const [isListening, setIsListening] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
-  const [searchMode, setSearchMode] = useState<"local" | "ai">(
-    Storage.getItem("VOICE_SEARCH_MODE") === "ai" ? "ai" : "local",
-  );
   const spokenTextRef = useRef("");
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
@@ -66,17 +59,15 @@ export const VoiceMicButton = () => {
     }
   });
 
-  const setMode = (mode: "local" | "ai") => {
-    setSearchMode(mode);
-    Storage.setItem("VOICE_SEARCH_MODE", mode);
-  };
-
   const getWebAudioStream = async (): Promise<MediaStream> => {
     if (typeof window === "undefined" || typeof navigator === "undefined") {
       throw new Error("WINDOW_UNAVAILABLE");
     }
 
-    if (navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === "function") {
+    if (
+      navigator.mediaDevices &&
+      typeof navigator.mediaDevices.getUserMedia === "function"
+    ) {
       return await navigator.mediaDevices.getUserMedia({ audio: true });
     }
 
@@ -104,7 +95,6 @@ export const VoiceMicButton = () => {
       return;
     }
 
-    // Check secure context for browsers that enforce it for getUserMedia
     if (
       window.isSecureContext === false &&
       window.location.hostname !== "localhost" &&
@@ -114,14 +104,13 @@ export const VoiceMicButton = () => {
         t("voice.permissionTitle"),
         i18n.language === "ar"
           ? "يتطلب المتصفح اتصالاً آمناً (HTTPS) لعرض طلب إذن الميكروفون. يرجى فتح الرابط عبر HTTPS أو السماح بالإذن في إعدادات الموقع."
-          : "The browser requires HTTPS to request microphone access. Please open via HTTPS or grant permission in browser settings."
+          : "The browser requires HTTPS to request microphone access. Please open via HTTPS or grant permission in browser settings.",
       );
       return;
     }
 
     let stream: MediaStream | null = null;
     try {
-      // Directly request microphone from browser to trigger the permission prompt modal
       stream = await getWebAudioStream();
       mediaStreamRef.current = stream;
     } catch (mediaErr: any) {
@@ -136,7 +125,7 @@ export const VoiceMicButton = () => {
           t("voice.permissionTitle"),
           i18n.language === "ar"
             ? "يرجى السماح بالوصول إلى الميكروفون من نافذة المتصفح أو إعدادات الموقع لاستخدام التسجيل الصوتي."
-            : t("voice.permissionMessage")
+            : t("voice.permissionMessage"),
         );
         return;
       }
@@ -148,23 +137,21 @@ export const VoiceMicButton = () => {
           t("voice.errorTitle"),
           i18n.language === "ar"
             ? "لم يتم العثور على ميكروفون متصل بجهازك. يرجى توصيل ميكروفون والمحاولة ثانية."
-            : "No microphone device was found on your device."
+            : "No microphone device was found on your device.",
         );
         return;
       }
 
       if (mediaErr?.message === "MEDIA_DEVICES_NOT_SUPPORTED") {
-        console.warn("Media devices not directly supported, checking Speech Recognition.");
-      } else {
-        Alert.alert(
-          t("voice.permissionTitle"),
-          t("voice.permissionMessage")
+        console.warn(
+          "Media devices not directly supported, checking Speech Recognition.",
         );
+      } else {
+        Alert.alert(t("voice.permissionTitle"), t("voice.permissionMessage"));
         return;
       }
     }
 
-    // Initialize MediaRecorder on the active stream
     if (stream && typeof MediaRecorder !== "undefined") {
       try {
         const audioChunks: Blob[] = [];
@@ -181,7 +168,6 @@ export const VoiceMicButton = () => {
       }
     }
 
-    // Start Web Speech Recognition for live text capture in Arabic
     const SpeechRecognition =
       typeof window !== "undefined"
         ? (window as any).SpeechRecognition ||
@@ -277,7 +263,7 @@ export const VoiceMicButton = () => {
         t("voice.analysisTitle"),
         i18n.language === "ar"
           ? "لم يتم التقاط صوت واضح. يمكنك المحاولة مرة أخرى والتحدث بوضوح بالقرب من الميكروفون."
-          : "No speech was detected. Please try again and speak clearly into your microphone."
+          : "No speech was detected. Please try again and speak clearly into your microphone.",
       );
     }
   };
@@ -399,32 +385,11 @@ export const VoiceMicButton = () => {
     ...(await getAddonFoods()),
   ];
 
-  const isCloudAddonActive = async () => {
-    const addons = await getInstalledAddons();
-    return Object.entries(addons).some(
-      ([id, addon]) =>
-        addon.installed &&
-        /(?:cloud|ai)/i.test(`${id} ${addon.addon?.type ?? ""}`),
-    );
-  };
-
   const handleProcessInput = async (text: string) => {
-    if (searchMode === "local") {
-      const result = findFoodFromVoiceText(
-        text,
-        await getFoodsIncludingAddons(),
-      );
-      setMatchedFood(result);
-      setModalVisible(true);
-      return;
-    }
-
-    if (!(await isCloudAddonActive())) {
-      Alert.alert(t("voice.upgradeTitle"), t("voice.upgradeMessage"));
-      return;
-    }
-
-    const result = findFoodFromVoiceText(text, await getFoodsIncludingAddons());
+    const result = findFoodFromVoiceText(
+      text,
+      await getFoodsIncludingAddons(),
+    );
     setMatchedFood(result);
     setModalVisible(true);
   };
@@ -483,75 +448,30 @@ export const VoiceMicButton = () => {
     }
   };
 
+  const isRTL = i18n.dir() === "rtl";
+
   return (
     <View
-      style={[
-        styles.container,
-        {
-          bottom: offset + insets.bottom,
-          right: offset + insets.right,
-          pointerEvents: "box-none",
-        },
-      ]}
+      testID="voice-mic-container"
+      className="self-start rounded-full"
+      style={
+        inline
+          ? styles.inlineContainer
+          : [
+              styles.container,
+              {
+                bottom: offset + insets.bottom,
+                alignItems: isRTL ? "flex-start" : "flex-end",
+                ...(isRTL
+                  ? { left: offset + insets.left }
+                  : { right: offset + insets.right }),
+                pointerEvents: "box-none",
+              },
+            ]
+      }
     >
-      <View
-        style={[
-          styles.modeSwitcher,
-          isDark && { backgroundColor: "#18181b", borderColor: "#27272a", borderWidth: 1 },
-        ]}
-      >
-        <TouchableOpacity
-          accessibilityRole="button"
-          accessibilityLabel={t("voice.localMode")}
-          style={[
-            styles.modeBtn,
-            {
-              paddingVertical: responsiveSize(6, { min: 5, max: 8 }),
-              paddingHorizontal: responsiveSize(12, { min: 10, max: 16 }),
-            },
-            searchMode === "local" && styles.activeMode,
-          ]}
-          onPress={() => setMode("local")}
-        >
-          <Text
-            style={[
-              styles.modeText,
-              { fontSize: responsiveSize(12, { min: 11, max: 14 }) },
-              isDark && { color: "#d4d4d8" },
-              searchMode === "local" && styles.activeText,
-            ]}
-          >
-            {t("voice.localMode")}
-          </Text>
-        </TouchableOpacity>
-
-        <TouchableOpacity
-          accessibilityRole="button"
-          accessibilityLabel={t("voice.aiMode")}
-          style={[
-            styles.modeBtn,
-            {
-              paddingVertical: responsiveSize(6, { min: 5, max: 8 }),
-              paddingHorizontal: responsiveSize(12, { min: 10, max: 16 }),
-            },
-            searchMode === "ai" && styles.activeMode,
-          ]}
-          onPress={() => setMode("ai")}
-        >
-          <Text
-            style={[
-              styles.modeText,
-              { fontSize: responsiveSize(12, { min: 11, max: 14 }) },
-              isDark && { color: "#d4d4d8" },
-              searchMode === "ai" && styles.activeText,
-            ]}
-          >
-            {t("voice.aiMode")}
-          </Text>
-        </TouchableOpacity>
-      </View>
-
       <TouchableOpacity
+        testID="voice-mic-button"
         accessibilityRole="button"
         accessibilityLabel={
           isListening ? t("voice.listening") : t("voice.microphone")
@@ -588,37 +508,14 @@ export const VoiceMicButton = () => {
 };
 
 const styles = StyleSheet.create({
+  inlineContainer: {
+    alignSelf: "flex-start",
+  },
   container: {
     position: "absolute",
     alignItems: "flex-end",
     zIndex: 999,
   },
-  modeSwitcher: {
-    flexDirection: "row",
-    backgroundColor: "#fff",
-    borderRadius: 20,
-    marginBottom: 8,
-    padding: 3,
-    ...Platform.select({
-      web: {
-        boxShadow: "0 2px 6px rgba(0, 0, 0, 0.16)",
-      },
-      default: {
-        elevation: 4,
-        shadowColor: "#000",
-        shadowOpacity: 0.2,
-        shadowRadius: 3,
-      },
-    }),
-  },
-  modeBtn: {
-    paddingVertical: 6,
-    paddingHorizontal: 12,
-    borderRadius: 15,
-  },
-  activeMode: { backgroundColor: "#2563eb" },
-  modeText: { fontSize: 12, fontWeight: "bold", color: "#666" },
-  activeText: { color: "#fff" },
   fabMicButton: {
     width: 65,
     height: 65,

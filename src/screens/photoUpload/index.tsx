@@ -86,7 +86,11 @@ const PhotoUploadScreen = () => {
             <Button
               label={translateText("Back")}
               onPress={() => {
-                router.replace("/camera");
+                if (typeof router.canGoBack === "function" ? router.canGoBack() : true) {
+                  router.back();
+                } else {
+                  router.replace("/camera");
+                }
               }}
             />
           )}

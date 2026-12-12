@@ -1,10 +1,14 @@
 import { translateText } from "@/src/i18n";
 import Button from "@/src/components/Button";
+import { Ionicons } from "@expo/vector-icons";
 import { router } from "expo-router";
 import { useState } from "react";
 import { Image, Pressable, Text, View } from "react-native";
+import { useTranslation } from "react-i18next";
 
 export default function CameraWeb() {
+  const { t, i18n } = useTranslation();
+  const isRTL = i18n.dir() === "rtl";
   const [photo, setPhoto] = useState<string>();
 
   const choosePhoto = () => {
@@ -25,7 +29,34 @@ export default function CameraWeb() {
   };
 
   return (
-    <View className="flex-1 items-center justify-center gap-5 bg-gray-900 p-6">
+    <View className="flex-1 items-center justify-between gap-5 bg-gray-900 p-6">
+      <View
+        style={{ direction: isRTL ? "rtl" : "ltr" }}
+        className="w-full flex-row items-center justify-start"
+      >
+        <Pressable
+          testID="camera-back-button"
+          accessibilityRole="button"
+          accessibilityLabel={t("General.BACK")}
+          onPress={() => {
+            if (typeof router.canGoBack === "function" ? router.canGoBack() : true) {
+              router.back();
+            } else {
+              router.replace("/(auth)/(tabs)/(foods)");
+            }
+          }}
+          className="flex-row items-center gap-1 rounded-xl bg-gray-800/90 px-3 py-2"
+        >
+          <Ionicons
+            name={isRTL ? "arrow-forward" : "arrow-back"}
+            size={20}
+            color="#ffffff"
+          />
+          <Text className="text-sm font-semibold text-white">
+            {t("General.BACK")}
+          </Text>
+        </Pressable>
+      </View>
       <Text className="text-center text-xl font-bold text-white">
         {translateText("Web photo preview ")}
       </Text>

@@ -94,7 +94,7 @@ const MealItem = ({
                 borderRadius: 4,
                 borderWidth: 1,
                 borderColor: "#00000030",
-                marginRight: 8,
+                marginEnd: 8,
               }}
             />
           ) : null}

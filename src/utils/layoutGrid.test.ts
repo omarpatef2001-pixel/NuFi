@@ -4,10 +4,12 @@ import {
   GRID_ROWS,
   areGridItemsAdjacent,
   findFirstAvailableGridSlot,
+  getEffectiveItemGridSpan,
   getGridColumnDeltaFromDrag,
   getGridControlEdge,
   getGridColumnOffset,
   getGridRowDeltaFromDrag,
+  getStabilizedGridDeltaFromDrag,
   getWidgetGridSpan,
   isGridPositionValid,
   gridItemsOverlap,
@@ -32,6 +34,34 @@ describe("layout grid", () => {
     expect(getGridRowDeltaFromDrag(96, 48)).toBe(2);
     expect(getGridRowDeltaFromDrag(-50, 48)).toBe(-1);
     expect(getGridRowDeltaFromDrag(20, 0)).toBe(0);
+
+    // Stabilized drag delta holds steady around half-cell jitter boundaries
+    expect(getStabilizedGridDeltaFromDrag(19, 40, 0)).toBe(0);
+    expect(getStabilizedGridDeltaFromDrag(21, 40, 0)).toBe(0);
+    expect(getStabilizedGridDeltaFromDrag(27, 40, 0)).toBe(1);
+    expect(getStabilizedGridDeltaFromDrag(19, 40, 1)).toBe(1);
+    expect(getStabilizedGridDeltaFromDrag(13, 40, 1)).toBe(0);
+    expect(getStabilizedGridDeltaFromDrag(27, 40, 0, true)).toBe(-1);
+
+    // Effective span prefers measured bounds over manual sizing metadata
+    expect(
+      getEffectiveItemGridSpan(
+        {
+          size: "full",
+          colSpan: 18,
+          rowSpan: 5,
+          sizing: {
+            defaultSize: "full",
+            supportedSizes: ["full"],
+            resizable: false,
+            minHeight: 112,
+          },
+        },
+        undefined,
+        GRID_RESOLUTIONS.standard,
+        { colSpan: 3, rowSpan: 2 },
+      ),
+    ).toEqual({ colSpan: 3, rowSpan: 2 });
   });
 
   it("uses an 18x32 coordinate grid and maps project sizes to spans", () => {

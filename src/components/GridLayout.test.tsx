@@ -3,8 +3,10 @@ import {
   Animated,
   PanResponder,
   Text,
+  View,
   type GestureResponderEvent,
 } from "react-native";
+import { Circle, Polygon, Svg } from "react-native-svg";
 import TestRenderer, { act } from "react-test-renderer";
 import GridLayout from "@/src/components/GridLayout";
 import { ScreenScrollContext } from "@/src/components/ScreenView";
@@ -475,13 +477,19 @@ describe("GridLayout 18x32 coordinate grid & drag behavior", () => {
     });
     const renderedItem = renderer.root.findByProps({ testID: "grid-item-a" });
     expect(
-      renderedItem.findAll(
-        (node) =>
-          node.props.testID === "grid-item-selection-outline-a" &&
-          node.props.className.includes(
-            "border-emerald-500 bg-emerald-500/15",
-          ),
-      ).length,
+      renderedItem.findAll((node) => {
+        if (node.props.testID !== "grid-item-selection-outline-a") return false;
+        const flatStyle = Object.assign(
+          {},
+          ...(Array.isArray(node.props.style)
+            ? node.props.style
+            : [node.props.style]),
+        );
+        return (
+          flatStyle.borderColor === "#10b981" &&
+          flatStyle.backgroundColor === "rgba(16, 185, 129, 0.15)"
+        );
+      }).length,
     ).toBeGreaterThan(0);
     await act(async () => {
       content.props.onLayout({
@@ -511,5 +519,214 @@ describe("GridLayout 18x32 coordinate grid & drag behavior", () => {
         testID: "customization-resize-button-a",
       }),
     ).toHaveLength(0);
+  });
+
+  it("keeps PanResponder stable and prevents preview/layout oscillation on small drags", async () => {
+    const items = [makeItem("a", 0, 0, 4, 4), makeItem("b", 0, 6, 4, 4)];
+    const onMoveItem = jest.fn(() => true);
+
+    let renderer!: TestRenderer.ReactTestRenderer;
+    await act(async () => {
+      renderer = TestRenderer.create(
+        <GridLayout
+          items={items}
+          grid={GRID_RESOLUTIONS.standard}
+          editMode
+          selectedItemId="a"
+          onMoveItem={onMoveItem}
+          renderItem={(item) => <Text>{item.instanceId}</Text>}
+        />,
+      );
+      activeRenderer = renderer;
+    });
+
+    const container = renderer.root.findByProps({ testID: "grid-layout-edit" });
+    await act(async () => {
+      container.props.onLayout({ nativeEvent: { layout: { width: 900, height: 800 } } });
+    });
+
+    const panCreateCallsAfterInit = panResponderSpy.mock.calls.length;
+    const itemA = renderer.root.findByProps({ testID: "grid-item-a" });
+    const contentA = renderer.root.findByProps({ testID: "grid-item-content-a" });
+    const fakeEvent = {} as GestureResponderEvent;
+
+    await act(async () => {
+      contentA.props.onLayout({
+        nativeEvent: { layout: { x: 0, y: 0, width: 200, height: 96 } },
+      });
+    });
+
+    // Small boundary jitter around 0.5 * cellWidth (25px) should not flip preview or recreate PanResponder
+    await act(async () => {
+      itemA.props.onResponderGrant(fakeEvent, { dx: 0, dy: 0 });
+      itemA.props.onResponderMove(fakeEvent, { dx: 24, dy: 0 });
+      itemA.props.onResponderMove(fakeEvent, { dx: 26, dy: 0 });
+      itemA.props.onResponderMove(fakeEvent, { dx: 24, dy: 0 });
+      // Re-entrant onLayout during active drag is ignored
+      contentA.props.onLayout({
+        nativeEvent: { layout: { x: 0, y: 0, width: 201, height: 97 } },
+      });
+      container.props.onLayout({
+        nativeEvent: { layout: { width: 902, height: 800 } },
+      });
+    });
+
+    expect(panResponderSpy.mock.calls.length).toBe(panCreateCallsAfterInit);
+    const preview = renderer.root.findByProps({ testID: "grid-drop-preview" });
+    expect(preview.props.style.left).toBe(0);
+
+    await act(async () => {
+      itemA.props.onResponderRelease(fakeEvent, { dx: 24, dy: 0 });
+    });
+    expect(onMoveItem).not.toHaveBeenCalled();
+  });
+
+  it("derives automatic spans from rendered elements so open space does not shift other items", async () => {
+    const items = [
+      makeItem("slim", 0, 0, 18, 5),
+      makeItem("mover", 5, 0, 4, 2),
+    ];
+    const onMoveItem = jest.fn(() => true);
+
+    let renderer!: TestRenderer.ReactTestRenderer;
+    await act(async () => {
+      renderer = TestRenderer.create(
+        <GridLayout
+          items={items}
+          grid={GRID_RESOLUTIONS.standard}
+          editMode
+          selectedItemId="mover"
+          onMoveItem={onMoveItem}
+          renderItem={(item) => <Text>{item.instanceId}</Text>}
+        />,
+      );
+      activeRenderer = renderer;
+    });
+
+    const container = renderer.root.findByProps({ testID: "grid-layout-edit" });
+    await act(async () => {
+      container.props.onLayout({ nativeEvent: { layout: { width: 900, height: 800 } } });
+    });
+
+    const slimItem = renderer.root.findByProps({ testID: "grid-item-slim" });
+    const slimStyle = Object.assign(
+      {},
+      ...(Array.isArray(slimItem.props.style)
+        ? slimItem.props.style
+        : [slimItem.props.style]),
+    );
+    const rowHeight = slimStyle.height / 5;
+
+    // Slim banner renders at only 1.5 * rowHeight -> automatic rowSpan = 2 (instead of 5)
+    const slimContent = renderer.root.findByProps({
+      testID: "grid-item-content-slim",
+    });
+    await act(async () => {
+      slimContent.props.onLayout({
+        nativeEvent: {
+          layout: { x: 0, y: 0, width: 900, height: Math.round(rowHeight * 1.5) },
+        },
+      });
+    });
+
+    // Drag mover up by 3 rows (from row 5 to row 2, directly touching slim's 2-row bottom border)
+    const mover = renderer.root.findByProps({ testID: "grid-item-mover" });
+    const fakeEvent = {} as GestureResponderEvent;
+    await act(async () => {
+      mover.props.onResponderGrant(fakeEvent, { dx: 0, dy: 0 });
+      mover.props.onResponderMove(fakeEvent, { dx: 0, dy: -3 * rowHeight });
+    });
+
+    expect(
+      renderer.root.findAllByProps({ testID: "grid-collision-preview" }),
+    ).toHaveLength(0);
+    const slimAfterDragStyle = Object.assign(
+      {},
+      ...(Array.isArray(slimItem.props.style)
+        ? slimItem.props.style
+        : [slimItem.props.style]),
+    );
+    expect(slimAfterDragStyle.top).toBe(0);
+
+    await act(async () => {
+      mover.props.onResponderRelease(fakeEvent, { dx: 0, dy: -3 * rowHeight });
+    });
+    expect(onMoveItem).toHaveBeenCalledWith(items[1], 2, 0);
+  });
+
+  it("adapts selection outlines to rounded corners, full circles, and geometric polygon shapes", async () => {
+    const items = [
+      makeItem("rounded", 0, 0, 4, 4),
+      makeItem("circle", 0, 4, 4, 4),
+      makeItem("polygon", 0, 8, 4, 4),
+    ];
+
+    let renderer!: TestRenderer.ReactTestRenderer;
+    await act(async () => {
+      renderer = TestRenderer.create(
+        <GridLayout
+          items={items}
+          grid={GRID_RESOLUTIONS.standard}
+          editMode
+          selectedItemId="circle"
+          renderItem={(item) => {
+            if (item.instanceId === "rounded") {
+              return (
+                <View style={{ width: 120, height: 60, borderRadius: 16 }} />
+              );
+            }
+            if (item.instanceId === "circle") {
+              return (
+                <View style={{ width: 64, height: 64, borderRadius: 32 }} />
+              );
+            }
+            return (
+              <Svg width={80} height={80} viewBox="0 0 80 80">
+                <Polygon points="40,0 80,80 0,80" />
+              </Svg>
+            );
+          }}
+        />,
+      );
+      activeRenderer = renderer;
+    });
+
+    await act(async () => {
+      renderer.root
+        .findByProps({ testID: "grid-item-content-rounded" })
+        .props.onLayout({
+          nativeEvent: { layout: { x: 0, y: 0, width: 120, height: 60 } },
+        });
+      renderer.root
+        .findByProps({ testID: "grid-item-content-circle" })
+        .props.onLayout({
+          nativeEvent: { layout: { x: 0, y: 0, width: 64, height: 64 } },
+        });
+      renderer.root
+        .findByProps({ testID: "grid-item-content-polygon" })
+        .props.onLayout({
+          nativeEvent: { layout: { x: 0, y: 0, width: 80, height: 80 } },
+        });
+    });
+
+    const roundedOutline = renderer.root.findByProps({
+      testID: "grid-item-selection-outline-rounded",
+    });
+    const roundedStyle = Object.assign({}, ...roundedOutline.props.style);
+    expect(roundedStyle.borderRadius).toBe(16);
+
+    const circleOutline = renderer.root.findByProps({
+      testID: "grid-item-selection-outline-circle",
+    });
+    const circleStyle = Object.assign({}, ...circleOutline.props.style);
+    expect(circleStyle.borderRadius).toBe(32);
+    expect(circleStyle.width).toBe(64);
+    expect(circleStyle.height).toBe(64);
+
+    const polygonOutline = renderer.root.findByProps({
+      testID: "grid-item-selection-outline-polygon",
+    });
+    expect(polygonOutline.findAllByType(Polygon)).toHaveLength(1);
+    expect(Circle).toBeDefined();
   });
 });

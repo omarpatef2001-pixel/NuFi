@@ -6,6 +6,7 @@ import { Alert, Modal, Pressable, Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import GridLayout from "@/src/components/GridLayout";
 import {
+  ItemActionsCollapseButton,
   useSetCustomizationItemActions,
   useSetCustomizationToolbar,
 } from "@/src/components/CustomizationToolbarHost";
@@ -53,12 +54,17 @@ const CustomizableScreenLayout = ({
   const isEditing = useCustomizationStore((state) => state.isEditing);
   const draftLayouts = useCustomizationStore((state) => state.draftLayouts);
   const layouts = useCustomizationStore((state) => state.layouts);
+  const screenDraftHistory = useCustomizationStore(
+    (state) => state.draftHistory[screenId],
+  );
   const gridResolution = useCustomizationStore((state) => state.gridResolution);
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
   const [isAddPickerOpen, setAddPickerOpen] = useState(false);
   const [isSaving, setSaving] = useState(false);
 
   const activeEditMode = customize === "1" && isEditing;
+  const canUndo = (screenDraftHistory?.past.length ?? 0) > 0;
+  const canRedo = (screenDraftHistory?.future.length ?? 0) > 0;
   const visibleItems = useMemo(
     () => items.filter((item) => item.visible),
     [items],
@@ -126,6 +132,10 @@ const CustomizableScreenLayout = ({
       currentNavigation = currentNavigation.getParent() ?? undefined;
     }
     router.setParams({ customize: undefined });
+    if (typeof router.canGoBack === "function" && router.canGoBack()) {
+      router.back();
+      return;
+    }
     const route =
       CUSTOMIZATION_SCREEN_ROUTES[
         screenId as keyof typeof CUSTOMIZATION_SCREEN_ROUTES
@@ -197,6 +207,8 @@ const CustomizableScreenLayout = ({
     () => ({
       screenId,
       hasUnsavedChanges,
+      canUndo,
+      canRedo,
       isSaving,
       onBack: () => {
         if (!hasUnsavedChanges) {
@@ -223,6 +235,8 @@ const CustomizableScreenLayout = ({
           ],
         );
       },
+      onUndo: () => useCustomizationStore.getState().undoDraft(screenId),
+      onRedo: () => useCustomizationStore.getState().redoDraft(screenId),
       onSave: () => void saveEditMode(),
       onCancel: exitEditMode,
       onReset: () =>
@@ -230,6 +244,8 @@ const CustomizableScreenLayout = ({
       onOpenAdd: openAddPicker,
     }),
     [
+      canRedo,
+      canUndo,
       exitEditMode,
       hasUnsavedChanges,
       isSaving,
@@ -366,15 +382,18 @@ const CustomizableScreenLayout = ({
                 : selectedItem.widgetId,
             })}
           </Text>
-          <Pressable
-            testID="customization-deselect-item"
-            accessibilityRole="button"
-            accessibilityLabel={t("customization.deselectItem")}
-            onPress={() => setSelectedItemId(null)}
-            className="h-8 w-8 items-center justify-center rounded-full bg-gray-100 dark:bg-zinc-800"
-          >
-            <Ionicons name="close" size={18} color="#71717a" />
-          </Pressable>
+          <View className="flex-row items-center gap-1.5">
+            <ItemActionsCollapseButton />
+            <Pressable
+              testID="customization-deselect-item"
+              accessibilityRole="button"
+              accessibilityLabel={t("customization.deselectItem")}
+              onPress={() => setSelectedItemId(null)}
+              className="h-8 w-8 items-center justify-center rounded-full bg-gray-100 dark:bg-zinc-800"
+            >
+              <Ionicons name="close" size={18} color="#71717a" />
+            </Pressable>
+          </View>
         </View>
         <View className="flex-row flex-wrap items-center gap-2">
           {allowMove ? (
@@ -549,6 +568,44 @@ const CustomizableScreenLayout = ({
     [screenId, widgets],
   );
 
+  const handleSelectItem = useCallback(
+    (item: LayoutItem | null) =>
+      setSelectedItemId((current) =>
+        item?.instanceId === current ? null : (item?.instanceId ?? null),
+      ),
+    [],
+  );
+
+  const handleCanMoveItem = useCallback(
+    (item: LayoutItem) =>
+      canMoveWidget(
+        widgets.find((widget) => widget.id === item.widgetId),
+        item,
+      ),
+    [widgets],
+  );
+
+  const handleMoveItem = useCallback(
+    (item: LayoutItem, row: number, col: number) =>
+      useCustomizationStore.getState().moveGridItem(
+        screenId,
+        item.instanceId,
+        row,
+        col,
+        widgets.find((widget) => widget.id === item.widgetId),
+      ),
+    [screenId, widgets],
+  );
+
+  const handleMeasuredSpanChange = useCallback(
+    (item: LayoutItem, span: { colSpan: number; rowSpan: number }) => {
+      useCustomizationStore
+        .getState()
+        .setMeasuredItemSpan(screenId, item.instanceId, span);
+    },
+    [screenId],
+  );
+
   return (
     <View>
       <GridLayout
@@ -556,27 +613,11 @@ const CustomizableScreenLayout = ({
         grid={getGridDimensions(gridResolution)}
         editMode={activeEditMode}
         selectedItemId={selectedItemId}
-        onSelectItem={(item) =>
-          setSelectedItemId((current) =>
-            item?.instanceId === current ? null : (item?.instanceId ?? null),
-          )
-        }
+        onSelectItem={handleSelectItem}
         renderItem={renderItem}
-        canMoveItem={(item) =>
-          canMoveWidget(
-            widgets.find((widget) => widget.id === item.widgetId),
-            item,
-          )
-        }
-        onMoveItem={(item, row, col) =>
-          useCustomizationStore.getState().moveGridItem(
-            screenId,
-            item.instanceId,
-            row,
-            col,
-            widgets.find((widget) => widget.id === item.widgetId),
-          )
-        }
+        canMoveItem={handleCanMoveItem}
+        onMoveItem={handleMoveItem}
+        onMeasuredSpanChange={handleMeasuredSpanChange}
       />
       {activeEditMode ? (
         <View

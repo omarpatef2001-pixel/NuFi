@@ -1,5 +1,6 @@
 import { Ionicons } from "@expo/vector-icons";
 import { useColorScheme } from "nativewind";
+import { useTranslation } from "react-i18next";
 import { Pressable, Text, View } from "react-native";
 
 type Option = {
@@ -19,13 +20,15 @@ const OptionSelector = ({
   value,
 }: OptionSelectorProps) => {
   const { colorScheme } = useColorScheme();
+  const { i18n } = useTranslation();
+  const isRTL = i18n.dir() === "rtl";
 
   return (
     <View className="container py-4">
       <View className="flex-row items-center justify-between rounded-md border border-gray-300 py-4 dark:border-gray-600">
         <Pressable className="px-4" onPress={onPressBack}>
           <Ionicons
-            name="chevron-back"
+            name={isRTL ? "chevron-forward" : "chevron-back"}
             size={22}
             color={colorScheme === "dark" ? "white" : "black"}
           />
@@ -38,7 +41,7 @@ const OptionSelector = ({
         </Text>
         <Pressable className="px-4" onPress={onPressForward}>
           <Ionicons
-            name="chevron-forward"
+            name={isRTL ? "chevron-back" : "chevron-forward"}
             size={22}
             color={colorScheme === "dark" ? "white" : "black"}
           />

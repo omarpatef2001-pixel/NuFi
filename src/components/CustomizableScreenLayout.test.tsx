@@ -35,8 +35,12 @@ const mockRouterSetParams = jest.fn((params: { customize?: string }) => {
     params.customize === undefined ? {} : { customize: params.customize };
   mockRerenders.forEach((trigger) => trigger());
 });
+let mockCanGoBack = false;
 const mockRouterPush = jest.fn();
-const mockRouterBack = jest.fn();
+const mockRouterBack = jest.fn(() => {
+  mockSearchParams = {};
+  mockRerenders.forEach((trigger) => trigger());
+});
 
 jest.mock("expo-router", () => ({
   router: {
@@ -44,6 +48,7 @@ jest.mock("expo-router", () => ({
     setParams: (params: { customize?: string }) => mockRouterSetParams(params),
     push: (href: unknown) => mockRouterPush(href),
     back: () => mockRouterBack(),
+    canGoBack: () => mockCanGoBack,
   },
   useLocalSearchParams: () => mockSearchParams,
 }));
@@ -97,9 +102,17 @@ jest.mock("react-i18next", () => {
   };
 });
 
-jest.mock("@expo/vector-icons", () => ({
-  Ionicons: () => null,
-}));
+jest.mock("@expo/vector-icons", () => {
+  const ReactActual = jest.requireActual("react");
+  const { View: MockView } = jest.requireActual("react-native");
+  return {
+    Ionicons: (props: { name: string; style?: unknown }) =>
+      ReactActual.createElement(MockView, {
+        iconName: props.name,
+        style: props.style,
+      }),
+  };
+});
 
 jest.mock("nativewind", () => ({
   useColorScheme: () => ({ colorScheme: "light" }),
@@ -293,11 +306,13 @@ describe("CustomizableScreenLayout Back exit & bottom bar restoration", () => {
     mockRerenders.clear();
     mockSearchParams = { customize: "1" };
     mockDirection = "ltr";
+    mockCanGoBack = false;
     await act(async () => {
       useCustomizationStore.setState((state) => ({
         ...state,
         isEditing: false,
         draftLayouts: null,
+        draftHistory: {},
       }));
       useCustomizationStore.getState().resetAllLayouts();
     });
@@ -424,15 +439,15 @@ describe("CustomizableScreenLayout Back exit & bottom bar restoration", () => {
     expect(after.col).toBe((before.col ?? 0) + 1);
     expect(after.row).toBe(before.row);
 
-    await pressButton(renderer, "customization-nudge-up");
+    await pressButton(renderer, "customization-nudge-down");
     expect(
       useCustomizationStore
         .getState()
         .draftLayouts?.home.find(
           (item) => item.instanceId === added.item.instanceId,
         )?.row,
-    ).toBe((before.row ?? 0) - 1);
-    await pressButton(renderer, "customization-nudge-down");
+    ).toBe((before.row ?? 0) + 1);
+    await pressButton(renderer, "customization-nudge-up");
     await pressButton(renderer, "customization-nudge-left");
     const restored = useCustomizationStore
       .getState()
@@ -612,5 +627,193 @@ describe("CustomizableScreenLayout Back exit & bottom bar restoration", () => {
         (node) => node.type === Text && node.props.children === "HomeTab",
       ).length,
     ).toBeGreaterThan(0);
+  });
+
+  it("collapses and expands both customization bars only on explicit button press", async () => {
+    const nudgeWidget: CustomizableWidget = {
+      ...homeWidgets[0],
+      id: "collapse.test",
+      titleKey: "collapse.test",
+      source: "addon",
+      defaultSize: "compact",
+      supportedSizes: ["compact"],
+      sizing: {
+        defaultSize: "compact",
+        supportedSizes: ["compact"],
+        resizable: false,
+      },
+      locked: false,
+      capabilities: [],
+      allowMultipleInstances: true,
+    };
+    const added = useCustomizationStore.getState().addItem("home", nudgeWidget);
+    expect(added.status).toBe("added");
+    if (added.status !== "added") return;
+
+    const mockNav = createMockNav();
+    let renderer!: TestRenderer.ReactTestRenderer;
+    await act(async () => {
+      renderer = TestRenderer.create(
+        <TestHarness nav={mockNav.leafNav} widgets={[...homeWidgets, nudgeWidget]} />,
+      );
+      activeRenderer = renderer;
+    });
+
+    // Bar 2 starts expanded with chevron-up
+    expect(hasTestId(renderer, "customization-toolbar-save")).toBe(true);
+    const toolbarToggle = renderer.root.findByProps({
+      testID: "customization-toolbar-collapse-toggle",
+    });
+    expect(
+      toolbarToggle.findAll((n) => n.props?.iconName === "chevron-up").length,
+    ).toBeGreaterThan(0);
+
+    // Collapsing Bar 2 hides controls, shows only small button with chevron-down
+    await pressButton(renderer, "customization-toolbar-collapse-toggle");
+    expect(hasTestId(renderer, "customization-edit-toolbar")).toBe(true);
+    expect(hasTestId(renderer, "customization-toolbar-save")).toBe(false);
+    expect(hasTestId(renderer, "customization-toolbar-back")).toBe(false);
+    expect(
+      renderer.root
+        .findByProps({ testID: "customization-toolbar-collapse-toggle" })
+        .findAll((n) => n.props?.iconName === "chevron-down").length,
+    ).toBeGreaterThan(0);
+
+    // Selecting an item does NOT expand Bar 2; Bar 1 starts expanded with chevron-up
+    await pressButton(renderer, `mock-select-${added.item.instanceId}`);
+    expect(hasTestId(renderer, "customization-toolbar-save")).toBe(false);
+    expect(hasTestId(renderer, "customization-item-action-bar")).toBe(true);
+    expect(hasTestId(renderer, "customization-nudge-right")).toBe(true);
+    expect(
+      renderer.root
+        .findByProps({ testID: "customization-item-actions-collapse-toggle" })
+        .findAll((n) => n.props?.iconName === "chevron-up").length,
+    ).toBeGreaterThan(0);
+
+    // Collapsing Bar 1 leaves only the small chevron-down button and keeps it collapsed across edits
+    await pressButton(renderer, "customization-item-actions-collapse-toggle");
+    expect(hasTestId(renderer, "customization-item-action-bar")).toBe(true);
+    expect(hasTestId(renderer, "customization-nudge-right")).toBe(false);
+    expect(hasTestId(renderer, "customization-deselect-item")).toBe(false);
+    expect(
+      renderer.root
+        .findByProps({ testID: "customization-item-actions-collapse-toggle" })
+        .findAll((n) => n.props?.iconName === "chevron-down").length,
+    ).toBeGreaterThan(0);
+
+    await act(async () => {
+      useCustomizationStore
+        .getState()
+        .moveGridItem("home", added.item.instanceId, 1, 2, nudgeWidget);
+    });
+    expect(hasTestId(renderer, "customization-toolbar-save")).toBe(false);
+    expect(hasTestId(renderer, "customization-nudge-right")).toBe(false);
+
+    // Expanding both bars restores normal views and chevron-up icons
+    await pressButton(renderer, "customization-item-actions-collapse-toggle");
+    await pressButton(renderer, "customization-toolbar-collapse-toggle");
+    expect(hasTestId(renderer, "customization-nudge-right")).toBe(true);
+    expect(hasTestId(renderer, "customization-toolbar-save")).toBe(true);
+    expect(
+      renderer.root
+        .findByProps({ testID: "customization-toolbar-collapse-toggle" })
+        .findAll((n) => n.props?.iconName === "chevron-up").length,
+    ).toBeGreaterThan(0);
+    expect(
+      renderer.root
+        .findByProps({ testID: "customization-item-actions-collapse-toggle" })
+        .findAll((n) => n.props?.iconName === "chevron-up").length,
+    ).toBeGreaterThan(0);
+  });
+
+  it("shows Undo and Redo arrows only when active and drops Redo after mid-history edits", async () => {
+    const nudgeWidget: CustomizableWidget = {
+      ...homeWidgets[0],
+      id: "undo.ui.test",
+      titleKey: "undo.ui.test",
+      source: "addon",
+      defaultSize: "compact",
+      supportedSizes: ["compact"],
+      sizing: {
+        defaultSize: "compact",
+        supportedSizes: ["compact"],
+        resizable: false,
+      },
+      locked: false,
+      capabilities: [],
+      allowMultipleInstances: true,
+    };
+    const added = useCustomizationStore.getState().addItem("home", nudgeWidget);
+    expect(added.status).toBe("added");
+    if (added.status !== "added") return;
+
+    const mockNav = createMockNav();
+    let renderer!: TestRenderer.ReactTestRenderer;
+    await act(async () => {
+      renderer = TestRenderer.create(
+        <TestHarness nav={mockNav.leafNav} widgets={[...homeWidgets, nudgeWidget]} />,
+      );
+      activeRenderer = renderer;
+    });
+
+    // On initial entry neither Undo nor Redo is rendered
+    expect(hasTestId(renderer, "customization-toolbar-undo")).toBe(false);
+    expect(hasTestId(renderer, "customization-toolbar-redo")).toBe(false);
+
+    // Select and nudge right -> Undo appears, Redo stays hidden
+    await pressButton(renderer, `mock-select-${added.item.instanceId}`);
+    const initialCol = useCustomizationStore
+      .getState()
+      .draftLayouts?.home.find((i) => i.instanceId === added.item.instanceId)?.col ?? 0;
+
+    await pressButton(renderer, "customization-nudge-right");
+    expect(hasTestId(renderer, "customization-toolbar-undo")).toBe(true);
+    expect(hasTestId(renderer, "customization-toolbar-redo")).toBe(false);
+
+    // Nudge down as second edit
+    await pressButton(renderer, "customization-nudge-down");
+    expect(hasTestId(renderer, "customization-toolbar-undo")).toBe(true);
+    expect(hasTestId(renderer, "customization-toolbar-redo")).toBe(false);
+
+    // Press Undo -> Redo appears and Undo stays visible (1 edit remaining)
+    await pressButton(renderer, "customization-toolbar-undo");
+    expect(hasTestId(renderer, "customization-toolbar-undo")).toBe(true);
+    expect(hasTestId(renderer, "customization-toolbar-redo")).toBe(true);
+
+    // Press Undo again -> Undo disappears (back to start), Redo stays visible
+    await pressButton(renderer, "customization-toolbar-undo");
+    expect(hasTestId(renderer, "customization-toolbar-undo")).toBe(false);
+    expect(hasTestId(renderer, "customization-toolbar-redo")).toBe(true);
+    expect(
+      useCustomizationStore
+        .getState()
+        .draftLayouts?.home.find((i) => i.instanceId === added.item.instanceId)?.col,
+    ).toBe(initialCol);
+
+    // Press Redo -> Undo returns, Redo stays visible (1 more step forward)
+    await pressButton(renderer, "customization-toolbar-redo");
+    expect(hasTestId(renderer, "customization-toolbar-undo")).toBe(true);
+    expect(hasTestId(renderer, "customization-toolbar-redo")).toBe(true);
+
+    // Make a new edit mid-undo -> Redo disappears immediately so new edits aren't overwritten
+    await pressButton(renderer, "customization-nudge-right");
+    expect(hasTestId(renderer, "customization-toolbar-undo")).toBe(true);
+    expect(hasTestId(renderer, "customization-toolbar-redo")).toBe(false);
+  });
+
+  it("navigates back to the preceding screen via router.back when history exists", async () => {
+    mockCanGoBack = true;
+    const mockNav = createMockNav();
+    let renderer!: TestRenderer.ReactTestRenderer;
+    await act(async () => {
+      renderer = TestRenderer.create(
+        <TestHarness nav={mockNav.leafNav} widgets={homeWidgets} />,
+      );
+      activeRenderer = renderer;
+    });
+
+    await pressButton(renderer, "customization-toolbar-back");
+    expect(mockRouterBack).toHaveBeenCalledTimes(1);
+    expect(useCustomizationStore.getState().isEditing).toBe(false);
   });
 });

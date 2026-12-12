@@ -1,4 +1,12 @@
-import type { ReactNode } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import {
   Animated,
   PanResponder,
@@ -8,31 +16,37 @@ import {
   View,
   useWindowDimensions,
   type GestureResponderEvent,
+  type LayoutChangeEvent,
   type PanResponderGestureState,
   type StyleProp,
   type ViewStyle,
 } from "react-native";
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
 import { useTranslation } from "react-i18next";
+import { Ellipse, Path, Polygon, Svg } from "react-native-svg";
 import type { LayoutItem } from "@/src/store/customizationStore";
 import { useScreenScrollBy } from "@/src/components/ScreenView";
 import {
-  getGridColumnDeltaFromDrag,
+  extractShapeFromReactNode,
+  finalizeRenderedShape,
+  hasMeaningfulBoundsChange,
+  measureWebElementBounds,
+  scalePolygonPoints,
+  type MeasuredElementInfo,
+  type RenderedBounds,
+  type RenderedShape,
+} from "@/src/utils/itemBounds";
+import {
   getGridColumnOffset,
-  getGridRowDeltaFromDrag,
   getLayoutItemGridSpan,
+  getStabilizedGridDeltaFromDrag,
   type GridDimensions,
+  type GridSpan,
 } from "@/src/utils/layoutGrid";
 
 const AUTO_SCROLL_EDGE_SIZE = 72;
 const AUTO_SCROLL_MAX_SPEED = 14;
+const DRAG_ACTIVATION_THRESHOLD = 4;
+const DRAG_HYSTERESIS = 0.15;
 
 interface CustomizableGridItemProps {
   item: LayoutItem;
@@ -44,6 +58,7 @@ interface CustomizableGridItemProps {
   cellWidth: number;
   rowHeight: number;
   canMove: boolean;
+  effectiveSpan?: GridSpan;
   style: StyleProp<ViewStyle>;
   children: ReactNode;
   resolveTarget?: (
@@ -54,15 +69,88 @@ interface CustomizableGridItemProps {
   onDragPreview?: (item: LayoutItem, row: number, col: number) => void;
   onDragEnd?: (item: LayoutItem) => void;
   onMove?: (item: LayoutItem, row: number, col: number) => boolean;
+  onItemBoundsChange?: (
+    instanceId: string,
+    info: MeasuredElementInfo | null,
+  ) => void;
 }
 
 const animateToOrigin = (value: Animated.ValueXY) =>
   Animated.spring(value, {
     toValue: { x: 0, y: 0 },
-    damping: 18,
-    stiffness: 180,
+    damping: 20,
+    stiffness: 200,
     useNativeDriver: Platform.OS !== "web",
   }).start();
+
+const shapesEqual = (
+  left: RenderedShape | null,
+  right: RenderedShape | null,
+): boolean => {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  return (
+    left.kind === right.kind &&
+    left.borderRadius === right.borderRadius &&
+    left.borderTopLeftRadius === right.borderTopLeftRadius &&
+    left.borderTopRightRadius === right.borderTopRightRadius &&
+    left.borderBottomRightRadius === right.borderBottomRightRadius &&
+    left.borderBottomLeftRadius === right.borderBottomLeftRadius &&
+    left.rotationDeg === right.rotationDeg &&
+    left.svgPath === right.svgPath &&
+    JSON.stringify(left.points) === JSON.stringify(right.points) &&
+    JSON.stringify(left.viewBox) === JSON.stringify(right.viewBox)
+  );
+};
+
+const canAttachDirectOnLayout = (
+  element: React.ReactElement,
+): boolean => {
+  const type = element.type;
+  if (typeof type === "string") return true;
+  if (typeof type === "object" && type !== null) return true;
+  if (typeof type === "function") {
+    const proto = (type as { prototype?: { isReactComponent?: unknown } })
+      .prototype;
+    return Boolean(proto?.isReactComponent);
+  }
+  return false;
+};
+
+interface DragResponderHandlers {
+  handleGrant: () => void;
+  handleShouldMove: (
+    event: GestureResponderEvent,
+    gesture: PanResponderGestureState,
+  ) => boolean;
+  handleMove: (
+    event: GestureResponderEvent,
+    gesture: PanResponderGestureState,
+  ) => void;
+  handleRelease: (
+    event: GestureResponderEvent,
+    gesture: PanResponderGestureState,
+  ) => void;
+  resetDrag: () => void;
+}
+
+const dragHandlerRegistry = new WeakMap<object, DragResponderHandlers>();
+
+const createStableDragResponder = (token: object) =>
+  PanResponder.create({
+    onStartShouldSetPanResponder: () => false,
+    onPanResponderGrant: () => dragHandlerRegistry.get(token)?.handleGrant(),
+    onMoveShouldSetPanResponderCapture: (event, gesture) =>
+      Boolean(dragHandlerRegistry.get(token)?.handleShouldMove(event, gesture)),
+    onMoveShouldSetPanResponder: (event, gesture) =>
+      Boolean(dragHandlerRegistry.get(token)?.handleShouldMove(event, gesture)),
+    onPanResponderTerminationRequest: () => false,
+    onPanResponderMove: (event, gesture) =>
+      dragHandlerRegistry.get(token)?.handleMove(event, gesture),
+    onPanResponderRelease: (event, gesture) =>
+      dragHandlerRegistry.get(token)?.handleRelease(event, gesture),
+    onPanResponderTerminate: () => dragHandlerRegistry.get(token)?.resetDrag(),
+  });
 
 const CustomizableGridItem = ({
   item,
@@ -74,12 +162,14 @@ const CustomizableGridItem = ({
   cellWidth,
   rowHeight,
   canMove,
+  effectiveSpan,
   style,
   children,
   resolveTarget,
   onDragPreview,
   onDragEnd,
   onMove,
+  onItemBoundsChange,
 }: CustomizableGridItemProps) => {
   const { t } = useTranslation();
   const { height: windowHeight } = useWindowDimensions();
@@ -91,23 +181,84 @@ const CustomizableGridItem = ({
   const autoScrollSpeed = useRef(0);
   const autoScrollOffset = useRef(0);
   const latestGesture = useRef<PanResponderGestureState | null>(null);
+  const isDraggingRef = useRef(false);
+  const hasMovedDuringDrag = useRef(false);
+  const lastSnappedDelta = useRef({ row: 0, col: 0 });
+  const contentRef = useRef<React.ComponentRef<typeof View>>(null);
+  const containerLayoutWidthRef = useRef<number>(0);
+  const directChildBoundsRef = useRef<RenderedBounds | null>(null);
+  const lastReportedInfoRef = useRef<MeasuredElementInfo | null>(null);
   const previousPosition = useRef({
     row: item.row ?? 0,
     col: item.col ?? 0,
   });
+
   const [isDragging, setIsDragging] = useState(false);
-  const [contentBounds, setContentBounds] = useState<{
-    x: number;
-    y: number;
-    width: number;
-    height: number;
-  } | null>(null);
+  const [contentBounds, setContentBounds] = useState<RenderedBounds | null>(
+    null,
+  );
+  const [measuredShape, setMeasuredShape] = useState<RenderedShape | null>(
+    null,
+  );
+
+  const activeSpan = useMemo(
+    () => effectiveSpan ?? getLayoutItemGridSpan(item, undefined, grid),
+    [effectiveSpan, grid, item],
+  );
+
+  const nodeShapeAnalysis = useMemo(
+    () => extractShapeFromReactNode(children),
+    [children],
+  );
+
+  const latestPropsRef = useRef({
+    item,
+    grid,
+    cellWidth,
+    rowHeight,
+    isRTL,
+    editMode,
+    selected,
+    canMove,
+    activeSpan,
+    nodeShapeAnalysis,
+    resolveTarget,
+    onDragPreview,
+    onDragEnd,
+    onMove,
+    onItemBoundsChange,
+    scrollBy,
+    windowHeight,
+  });
+
+  useLayoutEffect(() => {
+    latestPropsRef.current = {
+      item,
+      grid,
+      cellWidth,
+      rowHeight,
+      isRTL,
+      editMode,
+      selected,
+      canMove,
+      activeSpan,
+      nodeShapeAnalysis,
+      resolveTarget,
+      onDragPreview,
+      onDragEnd,
+      onMove,
+      onItemBoundsChange,
+      scrollBy,
+      windowHeight,
+    };
+  });
 
   useLayoutEffect(() => {
     const previous = previousPosition.current;
     const next = { row: item.row ?? 0, col: item.col ?? 0 };
     const moved = previous.row !== next.row || previous.col !== next.col;
     if (!moved) return;
+    dragOffset.stopAnimation();
     dragOffset.setValue({
       x:
         dragDelta.current.x -
@@ -119,25 +270,117 @@ const CustomizableGridItem = ({
     animateToOrigin(dragOffset);
   }, [cellWidth, dragOffset, isRTL, item.col, item.row, rowHeight]);
 
+  const applyMeasurement = useCallback((info: MeasuredElementInfo | null) => {
+    if (isDraggingRef.current) return;
+    const { item: currentItem, onItemBoundsChange: reportBounds } =
+      latestPropsRef.current;
+
+    if (!info || info.bounds.width <= 0 || info.bounds.height <= 0) {
+      setContentBounds(null);
+      setMeasuredShape(null);
+      if (lastReportedInfoRef.current !== null) {
+        lastReportedInfoRef.current = null;
+        reportBounds?.(currentItem.instanceId, null);
+      }
+      return;
+    }
+
+    const finalized = finalizeRenderedShape(info.shape, info.bounds);
+    const nextInfo: MeasuredElementInfo = {
+      bounds: info.bounds,
+      shape: finalized,
+      isIntrinsicWidth: info.isIntrinsicWidth,
+    };
+
+    setContentBounds((current) =>
+      hasMeaningfulBoundsChange(current, nextInfo.bounds, 0.5)
+        ? nextInfo.bounds
+        : current,
+    );
+    setMeasuredShape((current) =>
+      shapesEqual(current, finalized) ? current : finalized,
+    );
+
+    const prevReported = lastReportedInfoRef.current;
+    if (
+      !prevReported ||
+      hasMeaningfulBoundsChange(prevReported.bounds, nextInfo.bounds, 0.5) ||
+      prevReported.isIntrinsicWidth !== nextInfo.isIntrinsicWidth ||
+      !shapesEqual(prevReported.shape, nextInfo.shape)
+    ) {
+      lastReportedInfoRef.current = nextInfo;
+      reportBounds?.(currentItem.instanceId, nextInfo);
+    }
+  }, []);
+
+  const syncWebMeasurement = useCallback(() => {
+    if (Platform.OS !== "web" || isDraggingRef.current) return false;
+    const webInfo = measureWebElementBounds(contentRef.current);
+    if (!webInfo) return false;
+    applyMeasurement(webInfo);
+    return true;
+  }, [applyMeasurement]);
+
+  useEffect(() => {
+    if (!editMode || Platform.OS !== "web") return;
+    const target = contentRef.current as unknown as HTMLElement | null;
+    if (!target || typeof ResizeObserver === "undefined") return;
+
+    const observer = new ResizeObserver(() => {
+      syncWebMeasurement();
+    });
+    observer.observe(target);
+    if (target.firstElementChild) {
+      observer.observe(target.firstElementChild);
+    }
+    return () => observer.disconnect();
+  }, [children, editMode, syncWebMeasurement]);
+
   const computeTargetCoordinates = useCallback(
-    (gesture: PanResponderGestureState) => {
-      const { colSpan } = getLayoutItemGridSpan(item, undefined, grid);
-      const maxCol = Math.max(0, grid.columns - colSpan);
-      const row = Math.max(
-        0,
-        (item.row ?? 0) + getGridRowDeltaFromDrag(gesture.dy, rowHeight),
+    (
+      gesture: PanResponderGestureState,
+      useHysteresis: boolean,
+    ) => {
+      const {
+        item: currentItem,
+        grid: currentGrid,
+        cellWidth: currentCellWidth,
+        rowHeight: currentRowHeight,
+        isRTL: currentRTL,
+        activeSpan: currentSpan,
+      } = latestPropsRef.current;
+
+      const maxCol = Math.max(0, currentGrid.columns - currentSpan.colSpan);
+      const hysteresis = useHysteresis ? DRAG_HYSTERESIS : 0;
+
+      const rowDelta = getStabilizedGridDeltaFromDrag(
+        gesture.dy,
+        currentRowHeight,
+        lastSnappedDelta.current.row,
+        false,
+        hysteresis,
       );
-      const col = Math.max(
-        0,
-        Math.min(
-          maxCol,
-          (item.col ?? 0) +
-            getGridColumnDeltaFromDrag(gesture.dx, cellWidth, isRTL),
-        ),
+      const colDelta = getStabilizedGridDeltaFromDrag(
+        gesture.dx,
+        currentCellWidth,
+        lastSnappedDelta.current.col,
+        currentRTL,
+        hysteresis,
       );
+
+      const rawRow = (currentItem.row ?? 0) + rowDelta;
+      const rawCol = (currentItem.col ?? 0) + colDelta;
+      const row = Math.max(0, rawRow);
+      const col = Math.max(0, Math.min(maxCol, rawCol));
+
+      lastSnappedDelta.current = {
+        row: row - (currentItem.row ?? 0),
+        col: col - (currentItem.col ?? 0),
+      };
+
       return { row, col };
     },
-    [cellWidth, grid, isRTL, item, rowHeight],
+    [],
   );
 
   const stopAutoScroll = useCallback(() => {
@@ -151,40 +394,60 @@ const CustomizableGridItem = ({
 
   const updateDragPosition = useCallback(
     (gesture: PanResponderGestureState) => {
+      const {
+        item: currentItem,
+        grid: currentGrid,
+        cellWidth: currentCellWidth,
+        rowHeight: currentRowHeight,
+        isRTL: currentRTL,
+        activeSpan: currentSpan,
+        onDragPreview: notifyPreview,
+      } = latestPropsRef.current;
+
+      const adjustedDy = gesture.dy + autoScrollOffset.current;
       const adjustedGesture = {
         ...gesture,
-        dy: gesture.dy + autoScrollOffset.current,
+        dy: adjustedDy,
       };
-      const { row, col } = computeTargetCoordinates(adjustedGesture);
-      const deltaRow = row - (item.row ?? 0);
-      const deltaCol = col - (item.col ?? 0);
-      const snappedX = getGridColumnOffset(deltaCol, cellWidth, isRTL);
-      const snappedY = deltaRow * rowHeight;
+      const { row, col } = computeTargetCoordinates(adjustedGesture, true);
 
-      dragDelta.current = { x: snappedX, y: snappedY };
-      dragOffset.setValue({ x: snappedX, y: snappedY });
-      onDragPreview?.(item, row, col);
+      const currentRow = currentItem.row ?? 0;
+      const currentCol = currentItem.col ?? 0;
+      const maxCol = Math.max(0, currentGrid.columns - currentSpan.colSpan);
+      const minX = currentRTL
+        ? -(maxCol - currentCol) * currentCellWidth
+        : -currentCol * currentCellWidth;
+      const maxX = currentRTL
+        ? currentCol * currentCellWidth
+        : (maxCol - currentCol) * currentCellWidth;
+      const minY = -currentRow * currentRowHeight;
+
+      const smoothX = Math.max(minX, Math.min(maxX, gesture.dx));
+      const smoothY = Math.max(minY, adjustedDy);
+
+      dragDelta.current = { x: smoothX, y: smoothY };
+      dragOffset.setValue({ x: smoothX, y: smoothY });
+      notifyPreview?.(currentItem, row, col);
     },
-    [
-      cellWidth,
-      computeTargetCoordinates,
-      dragOffset,
-      isRTL,
-      item,
-      onDragPreview,
-      rowHeight,
-    ],
+    [computeTargetCoordinates, dragOffset],
   );
 
   const startAutoScroll = useCallback(() => {
-    if (autoScrollFrame.current !== null || !scrollBy) return;
+    const { scrollBy: currentScrollBy } = latestPropsRef.current;
+    if (autoScrollFrame.current !== null || !currentScrollBy) return;
 
     const scrollFrame = () => {
       autoScrollFrame.current = null;
       const direction = autoScrollDirection.current;
       if (direction === 0) return;
 
-      const delta = scrollBy(direction * autoScrollSpeed.current);
+      const activeScrollBy = latestPropsRef.current.scrollBy;
+      if (!activeScrollBy) {
+        stopAutoScroll();
+        return;
+      }
+
+      const delta = activeScrollBy(direction * autoScrollSpeed.current);
       if (delta === 0) {
         stopAutoScroll();
         return;
@@ -199,11 +462,13 @@ const CustomizableGridItem = ({
     };
 
     autoScrollFrame.current = requestAnimationFrame(scrollFrame);
-  }, [scrollBy, stopAutoScroll, updateDragPosition]);
+  }, [stopAutoScroll, updateDragPosition]);
 
   const updateAutoScroll = useCallback(
     (moveY: number) => {
-      if (!scrollBy || !Number.isFinite(moveY)) {
+      const { scrollBy: currentScrollBy, windowHeight: currentWindowHeight } =
+        latestPropsRef.current;
+      if (!currentScrollBy || !Number.isFinite(moveY)) {
         stopAutoScroll();
         return;
       }
@@ -213,9 +478,9 @@ const CustomizableGridItem = ({
       if (moveY <= AUTO_SCROLL_EDGE_SIZE) {
         direction = -1;
         edgeDistance = Math.max(0, moveY);
-      } else if (moveY >= windowHeight - AUTO_SCROLL_EDGE_SIZE) {
+      } else if (moveY >= currentWindowHeight - AUTO_SCROLL_EDGE_SIZE) {
         direction = 1;
-        edgeDistance = Math.max(0, windowHeight - moveY);
+        edgeDistance = Math.max(0, currentWindowHeight - moveY);
       }
 
       if (direction === 0) {
@@ -233,40 +498,59 @@ const CustomizableGridItem = ({
       );
       startAutoScroll();
     },
-    [scrollBy, startAutoScroll, stopAutoScroll, windowHeight],
+    [startAutoScroll, stopAutoScroll],
   );
 
   const resetDrag = useCallback(() => {
     stopAutoScroll();
     autoScrollOffset.current = 0;
     latestGesture.current = null;
+    hasMovedDuringDrag.current = false;
+    lastSnappedDelta.current = { row: 0, col: 0 };
+    isDraggingRef.current = false;
     setIsDragging(false);
     dragDelta.current = { x: 0, y: 0 };
-    onDragEnd?.(item);
+    latestPropsRef.current.onDragEnd?.(latestPropsRef.current.item);
     animateToOrigin(dragOffset);
-  }, [dragOffset, item, onDragEnd, stopAutoScroll]);
+  }, [dragOffset, stopAutoScroll]);
 
   const handleGrant = useCallback(() => {
     stopAutoScroll();
+    dragOffset.stopAnimation();
     autoScrollOffset.current = 0;
     latestGesture.current = null;
+    hasMovedDuringDrag.current = false;
+    lastSnappedDelta.current = { row: 0, col: 0 };
     dragDelta.current = { x: 0, y: 0 };
     dragOffset.setValue({ x: 0, y: 0 });
+    isDraggingRef.current = true;
     setIsDragging(true);
-    onDragPreview?.(item, item.row ?? 0, item.col ?? 0);
-  }, [dragOffset, item, onDragPreview, stopAutoScroll]);
+    const { item: currentItem, onDragPreview: notifyPreview } =
+      latestPropsRef.current;
+    notifyPreview?.(currentItem, currentItem.row ?? 0, currentItem.col ?? 0);
+  }, [dragOffset, stopAutoScroll]);
 
   const handleShouldMove = useCallback(
-    (_event: GestureResponderEvent, gesture: PanResponderGestureState) =>
-      editMode &&
-      selected &&
-      canMove &&
-      (Math.abs(gesture.dx) > 3 || Math.abs(gesture.dy) > 3),
-    [canMove, editMode, selected],
+    (_event: GestureResponderEvent, gesture: PanResponderGestureState) => {
+      const {
+        editMode: currentEdit,
+        selected: currentSelected,
+        canMove: currentCanMove,
+      } = latestPropsRef.current;
+      return (
+        currentEdit &&
+        currentSelected &&
+        currentCanMove &&
+        (Math.abs(gesture.dx) > DRAG_ACTIVATION_THRESHOLD ||
+          Math.abs(gesture.dy) > DRAG_ACTIVATION_THRESHOLD)
+      );
+    },
+    [],
   );
 
   const handleMove = useCallback(
     (_event: GestureResponderEvent, gesture: PanResponderGestureState) => {
+      hasMovedDuringDrag.current = true;
       latestGesture.current = gesture;
       updateDragPosition(gesture);
       updateAutoScroll(gesture.moveY);
@@ -277,64 +561,225 @@ const CustomizableGridItem = ({
   const handleRelease = useCallback(
     (_event: GestureResponderEvent, gesture: PanResponderGestureState) => {
       stopAutoScroll();
+      isDraggingRef.current = false;
       setIsDragging(false);
-      onDragEnd?.(item);
+
+      const {
+        item: currentItem,
+        onDragEnd: notifyDragEnd,
+        resolveTarget: currentResolveTarget,
+        onMove: notifyMove,
+      } = latestPropsRef.current;
+
+      notifyDragEnd?.(currentItem);
       const adjustedGesture = {
         ...gesture,
         dy: gesture.dy + autoScrollOffset.current,
       };
-      const { row, col } = computeTargetCoordinates(adjustedGesture);
-      const currentRow = item.row ?? 0;
-      const currentCol = item.col ?? 0;
-      const resolved = resolveTarget
-        ? resolveTarget(item, row, col)
+      const { row, col } = computeTargetCoordinates(
+        adjustedGesture,
+        hasMovedDuringDrag.current,
+      );
+      const currentRow = currentItem.row ?? 0;
+      const currentCol = currentItem.col ?? 0;
+      const resolved = currentResolveTarget
+        ? currentResolveTarget(currentItem, row, col)
         : { row, col };
       const resolvesToSameSlot =
         resolved.row === currentRow && resolved.col === currentCol;
 
       const moved =
-        Boolean(onMove) &&
+        Boolean(notifyMove) &&
         !resolvesToSameSlot &&
-        Boolean(onMove?.(item, resolved.row, resolved.col));
+        Boolean(notifyMove?.(currentItem, resolved.row, resolved.col));
       if (!moved) {
         dragDelta.current = { x: 0, y: 0 };
         animateToOrigin(dragOffset);
       }
+      hasMovedDuringDrag.current = false;
+      lastSnappedDelta.current = { row: 0, col: 0 };
       autoScrollOffset.current = 0;
       latestGesture.current = null;
     },
-    [
-      computeTargetCoordinates,
-      dragOffset,
-      item,
-      onDragEnd,
-      onMove,
-      resolveTarget,
-      stopAutoScroll,
-    ],
+    [computeTargetCoordinates, dragOffset, stopAutoScroll],
   );
 
   useEffect(() => stopAutoScroll, [stopAutoScroll]);
 
-  const dragResponder = useMemo(
-    () =>
-      // PanResponder stores these handlers for gesture events; it does not invoke them during render.
-      // eslint-disable-next-line react-hooks/refs
-      PanResponder.create({
-        onStartShouldSetPanResponder: () => false,
-        onPanResponderGrant: handleGrant,
-        onMoveShouldSetPanResponder: handleShouldMove,
-        onPanResponderTerminationRequest: () => false,
-        onPanResponderMove: handleMove,
-        onPanResponderRelease: handleRelease,
-        onPanResponderTerminate: resetDrag,
-      }),
-    [handleGrant, handleMove, handleRelease, handleShouldMove, resetDrag],
+  const [responderToken] = useState(() => ({}));
+  useLayoutEffect(() => {
+    dragHandlerRegistry.set(responderToken, {
+      handleGrant,
+      handleShouldMove,
+      handleMove,
+      handleRelease,
+      resetDrag,
+    });
+  }, [
+    handleGrant,
+    handleMove,
+    handleRelease,
+    handleShouldMove,
+    resetDrag,
+    responderToken,
+  ]);
+  useEffect(
+    () => () => {
+      dragHandlerRegistry.delete(responderToken);
+    },
+    [responderToken],
   );
+
+  const [dragResponder] = useState(() =>
+    createStableDragResponder(responderToken),
+  );
+
+  const handleContainerLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      if (isDraggingRef.current) return;
+      const { x, y, width, height } = event.nativeEvent.layout;
+      if (width <= 0 || height <= 0) {
+        directChildBoundsRef.current = null;
+        containerLayoutWidthRef.current = 0;
+        applyMeasurement(null);
+        return;
+      }
+
+      containerLayoutWidthRef.current = width;
+      if (syncWebMeasurement()) {
+        return;
+      }
+
+      const childBounds = directChildBoundsRef.current;
+      const { shape, hasIntrinsicSizing } = latestPropsRef.current.nodeShapeAnalysis;
+      if (childBounds && childBounds.width > 0 && childBounds.height > 0) {
+        const isIntrinsicWidth =
+          hasIntrinsicSizing || childBounds.width < width - 2;
+        applyMeasurement({
+          bounds: childBounds,
+          shape,
+          isIntrinsicWidth,
+        });
+        return;
+      }
+
+      applyMeasurement({
+        bounds: { x, y, width, height },
+        shape,
+        isIntrinsicWidth: hasIntrinsicSizing,
+      });
+    },
+    [applyMeasurement, syncWebMeasurement],
+  );
+
+  const renderedChildren = useMemo(() => {
+    const childArray = React.Children.toArray(children);
+    if (childArray.length !== 1) return children;
+    const onlyChild = childArray[0];
+    if (!React.isValidElement(onlyChild) || !canAttachDirectOnLayout(onlyChild)) {
+      return children;
+    }
+
+    const existingOnLayout = (
+      onlyChild.props as { onLayout?: (e: LayoutChangeEvent) => void }
+    ).onLayout;
+
+    return React.cloneElement(
+      onlyChild as React.ReactElement<{
+        onLayout?: (e: LayoutChangeEvent) => void;
+      }>,
+      {
+        onLayout: (event: LayoutChangeEvent) => {
+          existingOnLayout?.(event);
+          if (isDraggingRef.current) return;
+          const { x, y, width, height } = event.nativeEvent.layout;
+          if (width <= 0 || height <= 0) {
+            directChildBoundsRef.current = null;
+            return;
+          }
+          directChildBoundsRef.current = { x, y, width, height };
+          if (syncWebMeasurement()) {
+            return;
+          }
+          const { shape, hasIntrinsicSizing } =
+            latestPropsRef.current.nodeShapeAnalysis;
+          const parentW = containerLayoutWidthRef.current;
+          const isIntrinsicWidth =
+            hasIntrinsicSizing || (parentW > 0 && width < parentW - 2);
+          applyMeasurement({
+            bounds: { x, y, width, height },
+            shape,
+            isIntrinsicWidth,
+          });
+        },
+      },
+    );
+  }, [applyMeasurement, children, syncWebMeasurement]);
 
   if (!editMode) {
     return <View style={style}>{children}</View>;
   }
+
+  const activeShape =
+    measuredShape ??
+    (contentBounds
+      ? finalizeRenderedShape(nodeShapeAnalysis.shape, contentBounds)
+      : nodeShapeAnalysis.shape);
+
+  const outlineColorClass = isDragging
+    ? "border-emerald-400 bg-emerald-500/15"
+    : selected
+      ? "border-emerald-500 bg-emerald-500/15"
+      : "border-emerald-500/40 bg-emerald-500/5";
+  const strokeColor = isDragging
+    ? "#34d399"
+    : selected
+      ? "#10b981"
+      : "rgba(16, 185, 129, 0.4)";
+  const fillColor =
+    isDragging || selected
+      ? "rgba(16, 185, 129, 0.15)"
+      : "rgba(16, 185, 129, 0.05)";
+
+  const rotationStyle: ViewStyle | null =
+    activeShape.rotationDeg !== undefined
+      ? { transform: [{ rotate: `${activeShape.rotationDeg}deg` }] }
+      : null;
+
+  const isSvgGeometricShape =
+    activeShape.kind === "ellipse" ||
+    activeShape.kind === "polygon" ||
+    activeShape.kind === "path";
+
+  const rectShapeStyle: ViewStyle | null = !isSvgGeometricShape
+    ? {
+        borderColor: strokeColor,
+        backgroundColor: fillColor,
+        ...(activeShape.borderRadius !== undefined
+          ? { borderRadius: activeShape.borderRadius }
+          : null),
+        ...(activeShape.borderTopLeftRadius !== undefined
+          ? { borderTopLeftRadius: activeShape.borderTopLeftRadius }
+          : null),
+        ...(activeShape.borderTopRightRadius !== undefined
+          ? { borderTopRightRadius: activeShape.borderTopRightRadius }
+          : null),
+        ...(activeShape.borderBottomRightRadius !== undefined
+          ? { borderBottomRightRadius: activeShape.borderBottomRightRadius }
+          : null),
+        ...(activeShape.borderBottomLeftRadius !== undefined
+          ? { borderBottomLeftRadius: activeShape.borderBottomLeftRadius }
+          : null),
+        ...(rotationStyle ?? null),
+      }
+    : null;
+
+  const webTouchStyle =
+    Platform.OS === "web"
+      ? ({
+          touchAction: selected && canMove ? "none" : "auto",
+        } as unknown as ViewStyle)
+      : null;
 
   return (
     <Animated.View
@@ -345,29 +790,17 @@ const CustomizableGridItem = ({
         { transform: dragOffset.getTranslateTransform() },
         styles.editableItem,
         isDragging ? styles.draggingItem : null,
+        webTouchStyle,
       ]}
     >
       <View
+        ref={contentRef}
         testID={`grid-item-content-${item.instanceId}`}
         pointerEvents="none"
-        onLayout={(event) => {
-          const { x, y, width, height } = event.nativeEvent.layout;
-          if (width <= 0 || height <= 0) {
-            setContentBounds(null);
-            return;
-          }
-          setContentBounds((current) =>
-            current?.x === x &&
-            current.y === y &&
-            current.width === width &&
-            current.height === height
-              ? current
-              : { x, y, width, height },
-          );
-        }}
+        onLayout={handleContainerLayout}
         style={styles.widgetContent}
       >
-        {children}
+        {renderedChildren}
       </View>
 
       <Pressable
@@ -378,30 +811,105 @@ const CustomizableGridItem = ({
           item: item.widgetId,
         })}
         onPress={onSelect}
-        style={StyleSheet.absoluteFill}
+        style={
+          contentBounds
+            ? {
+                position: "absolute",
+                left: contentBounds.x,
+                top: contentBounds.y,
+                width: contentBounds.width,
+                height: contentBounds.height,
+              }
+            : StyleSheet.absoluteFill
+        }
       />
 
       {contentBounds ? (
-        <View
-          testID={`grid-item-selection-outline-${item.instanceId}`}
-          pointerEvents="none"
-          className={`border-2 ${
-            isDragging
-              ? "border-emerald-400 bg-emerald-500/15"
-              : selected
-                ? "border-emerald-500 bg-emerald-500/15"
-                : "border-emerald-500/40 bg-emerald-500/5"
-          }`}
-          style={[
-            styles.selectionOutline,
-            {
-              left: contentBounds.x,
-              top: contentBounds.y,
-              width: contentBounds.width,
-              height: contentBounds.height,
-            },
-          ]}
-        />
+        isSvgGeometricShape ? (
+          <View
+            testID={`grid-item-selection-outline-${item.instanceId}`}
+            pointerEvents="none"
+            className={outlineColorClass}
+            style={[
+              styles.selectionOutlineSvg,
+              {
+                left: contentBounds.x,
+                top: contentBounds.y,
+                width: contentBounds.width,
+                height: contentBounds.height,
+              },
+              rotationStyle,
+            ]}
+          >
+            <Svg
+              width={contentBounds.width}
+              height={contentBounds.height}
+              viewBox={`0 0 ${contentBounds.width} ${contentBounds.height}`}
+            >
+              {activeShape.kind === "ellipse" ? (
+                <Ellipse
+                  cx={contentBounds.width / 2}
+                  cy={contentBounds.height / 2}
+                  rx={Math.max(1, contentBounds.width / 2 - 1)}
+                  ry={Math.max(1, contentBounds.height / 2 - 1)}
+                  stroke={strokeColor}
+                  strokeWidth={2}
+                  fill={fillColor}
+                />
+              ) : null}
+              {activeShape.kind === "polygon" && activeShape.points ? (
+                <Polygon
+                  points={scalePolygonPoints(
+                    activeShape.points,
+                    contentBounds.width,
+                    contentBounds.height,
+                    activeShape.viewBox,
+                    1,
+                  )}
+                  stroke={strokeColor}
+                  strokeWidth={2}
+                  strokeLinejoin="round"
+                  fill={fillColor}
+                />
+              ) : null}
+              {activeShape.kind === "path" && activeShape.svgPath ? (
+                <Svg
+                  width={contentBounds.width}
+                  height={contentBounds.height}
+                  viewBox={
+                    activeShape.viewBox
+                      ? `${activeShape.viewBox.x} ${activeShape.viewBox.y} ${activeShape.viewBox.width} ${activeShape.viewBox.height}`
+                      : `0 0 ${contentBounds.width} ${contentBounds.height}`
+                  }
+                >
+                  <Path
+                    d={activeShape.svgPath}
+                    stroke={strokeColor}
+                    strokeWidth={2}
+                    strokeLinejoin="round"
+                    fill={fillColor}
+                  />
+                </Svg>
+              ) : null}
+            </Svg>
+          </View>
+        ) : (
+          <View
+            testID={`grid-item-selection-outline-${item.instanceId}`}
+            pointerEvents="none"
+            className={`border-2 ${outlineColorClass}`}
+            style={[
+              styles.selectionOutline,
+              {
+                left: contentBounds.x,
+                top: contentBounds.y,
+                width: contentBounds.width,
+                height: contentBounds.height,
+              },
+              rectShapeStyle,
+            ]}
+          />
+        )
       ) : null}
     </Animated.View>
   );
@@ -415,6 +923,11 @@ const styles = StyleSheet.create({
     opacity: 0.9,
   },
   selectionOutline: {
+    position: "absolute",
+    borderWidth: 2,
+    zIndex: 2,
+  },
+  selectionOutlineSvg: {
     position: "absolute",
     zIndex: 2,
   },

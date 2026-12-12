@@ -14,7 +14,7 @@ const getDates = (daysAgo: number) => {
   const today = startOfDay(new Date());
   return {
     today,
-    dates: Array.from({ length: daysAgo + 4 }, (_, index) =>
+    dates: Array.from({ length: daysAgo * 2 + 1 }, (_, index) =>
       addDays(subDays(today, daysAgo), index),
     ),
   };
@@ -38,6 +38,8 @@ describe("DatePickerSlider", () => {
 
     expect(container?.props.style).toEqual(
       expect.objectContaining({
+        alignSelf: "stretch",
+        maxWidth: "100%",
         minWidth: 0,
         overflow: "hidden",
         width: "100%",

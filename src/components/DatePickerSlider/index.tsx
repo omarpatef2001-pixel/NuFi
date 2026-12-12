@@ -21,7 +21,7 @@ import { useTranslation } from "react-i18next";
 import { DatePickerSliderProps } from "./types";
 
 const DatePickerSlider = ({
-  daysAgo = 14,
+  daysAgo = 30,
   onDateChange,
 }: DatePickerSliderProps) => {
   const { i18n } = useTranslation();
@@ -36,7 +36,7 @@ const DatePickerSlider = ({
     () =>
       eachDayOfInterval({
         start: subDays(today, daysAgo),
-        end: addDays(today, 3),
+        end: addDays(today, daysAgo),
       }),
     [daysAgo, today],
   );
@@ -48,7 +48,7 @@ const DatePickerSlider = ({
         ? 7
         : viewportWidth >= 360
           ? 5
-          : 4;
+          : 5;
   const gap = viewportWidth < 360 ? 4 : viewportWidth < 600 ? 6 : 8;
   const horizontalPadding = viewportWidth < 360 ? 8 : 12;
   const calculatedItemWidth =
@@ -155,7 +155,13 @@ const DatePickerSlider = ({
   return (
     <View
       className="w-full"
-      style={{ minWidth: 0, overflow: "hidden", width: "100%" }}
+      style={{
+        alignSelf: "stretch",
+        maxWidth: "100%",
+        minWidth: 0,
+        overflow: "hidden",
+        width: "100%",
+      }}
       onLayout={(event) => {
         const nextWidth = event.nativeEvent.layout.width;
         setViewportWidth((currentWidth) =>

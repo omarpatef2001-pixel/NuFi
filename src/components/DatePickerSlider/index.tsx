@@ -13,18 +13,21 @@ import {
   ScrollView,
   Text,
   View,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
   type ScrollViewInstance,
 } from "react-native";
 import { useTranslation } from "react-i18next";
 import { DatePickerSliderProps } from "./types";
 
 const DatePickerSlider = ({
-  daysAgo = 30,
+  daysAgo = 14,
   onDateChange,
 }: DatePickerSliderProps) => {
   const { i18n } = useTranslation();
   const scrollViewRef = useRef<ScrollViewInstance>(null);
-  const hasInitiallyCentered = useRef(false);
+  const hasUserInteracted = useRef(false);
+  const scrollSettleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [viewportWidth, setViewportWidth] = useState(0);
   const today = useMemo(() => startOfDay(new Date()), []);
   const [selectedDate, setSelectedDate] = useState<Date>(today);
@@ -33,7 +36,7 @@ const DatePickerSlider = ({
     () =>
       eachDayOfInterval({
         start: subDays(today, daysAgo),
-        end: addDays(today, daysAgo),
+        end: addDays(today, 3),
       }),
     [daysAgo, today],
   );
@@ -45,7 +48,7 @@ const DatePickerSlider = ({
         ? 7
         : viewportWidth >= 360
           ? 5
-          : 5;
+          : 4;
   const gap = viewportWidth < 360 ? 4 : viewportWidth < 600 ? 6 : 8;
   const horizontalPadding = viewportWidth < 360 ? 8 : 12;
   const calculatedItemWidth =
@@ -61,7 +64,17 @@ const DatePickerSlider = ({
       ? Math.max(0, (viewportWidth - itemWidth) / 2)
       : horizontalPadding;
 
+  const commitSelection = (date: Date) => {
+    if (isSameDay(date, selectedDate)) {
+      return;
+    }
+
+    setSelectedDate(date);
+    onDateChange?.(date);
+  };
+
   const handleSelectDate = (date: Date) => {
+    hasUserInteracted.current = true;
     const nextDate =
       isSameDay(date, selectedDate) && !isSameDay(date, today) ? today : date;
     const index = dates.findIndex((entry) => isSameDay(entry, nextDate));
@@ -78,8 +91,43 @@ const DatePickerSlider = ({
     }
   };
 
+  const commitCenteredDate = (scrollOffset: number) => {
+    if (step <= 0) {
+      return;
+    }
+
+    const centeredIndex = Math.max(
+      0,
+      Math.min(dates.length - 1, Math.round(scrollOffset / step)),
+    );
+    const centeredDate = dates[centeredIndex];
+
+    if (centeredDate) {
+      commitSelection(centeredDate);
+    }
+  };
+
+  const handleScrollEnd = ({
+    nativeEvent,
+  }: NativeSyntheticEvent<NativeScrollEvent>) => {
+    commitCenteredDate(nativeEvent.contentOffset.x);
+  };
+
+  const handleScroll = ({
+    nativeEvent,
+  }: NativeSyntheticEvent<NativeScrollEvent>) => {
+    if (scrollSettleTimer.current) {
+      clearTimeout(scrollSettleTimer.current);
+    }
+
+    const scrollOffset = nativeEvent.contentOffset.x;
+    scrollSettleTimer.current = setTimeout(() => {
+      commitCenteredDate(scrollOffset);
+    }, 120);
+  };
+
   useEffect(() => {
-    if (viewportWidth <= 0 || hasInitiallyCentered.current) {
+    if (viewportWidth <= 0 || hasUserInteracted.current) {
       return;
     }
 
@@ -93,19 +141,21 @@ const DatePickerSlider = ({
       y: 0,
       animated: false,
     });
-    hasInitiallyCentered.current = true;
   }, [dates, step, today, viewportWidth]);
+
+  useEffect(
+    () => () => {
+      if (scrollSettleTimer.current) {
+        clearTimeout(scrollSettleTimer.current);
+      }
+    },
+    [],
+  );
 
   return (
     <View
       className="w-full"
-      style={{
-        alignSelf: "stretch",
-        maxWidth: "100%",
-        minWidth: 0,
-        overflow: "hidden",
-        width: "100%",
-      }}
+      style={{ minWidth: 0, overflow: "hidden", width: "100%" }}
       onLayout={(event) => {
         const nextWidth = event.nativeEvent.layout.width;
         setViewportWidth((currentWidth) =>
@@ -129,6 +179,15 @@ const DatePickerSlider = ({
           paddingHorizontal: contentSidePadding,
           paddingVertical: 4,
         }}
+        onTouchStart={() => {
+          hasUserInteracted.current = true;
+        }}
+        onScrollBeginDrag={() => {
+          hasUserInteracted.current = true;
+        }}
+        onScroll={handleScroll}
+        onScrollEndDrag={handleScrollEnd}
+        onMomentumScrollEnd={handleScrollEnd}
       >
         {dates.map((date) => {
           const isSelected = isSameDay(date, selectedDate);

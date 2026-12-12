@@ -21,7 +21,7 @@ const getDates = (daysAgo: number) => {
 };
 
 describe("DatePickerSlider", () => {
-  it("fits its viewport and updates the selection when horizontal scrolling ends", () => {
+  it("fits its viewport and does not change selection after a free swipe", () => {
     const onDateChange = jest.fn();
     let renderer!: TestRenderer.ReactTestRenderer;
 
@@ -57,56 +57,15 @@ describe("DatePickerSlider", () => {
     const dateButtons = () =>
       renderer.root.findAll((node) => typeof node.props.onPress === "function");
     const itemWidth = dateButtons()[0].props.style.width;
-    const gap = scrollView.props.contentContainerStyle.gap;
-    const selectedIndex = 6;
-
     act(() => {
-      scrollView.props.onScrollEndDrag({
+      scrollView.props.onScroll?.({
         nativeEvent: {
-          contentOffset: { x: selectedIndex * (itemWidth + gap), y: 0 },
+          contentOffset: { x: itemWidth * 6, y: 0 },
         },
       });
     });
 
-    const { dates } = getDates(14);
-    expect(onDateChange).toHaveBeenLastCalledWith(dates[selectedIndex]);
-  });
-
-  it("updates the selected date after scroll events settle", () => {
-    jest.useFakeTimers();
-    const onDateChange = jest.fn();
-    let renderer!: TestRenderer.ReactTestRenderer;
-
-    try {
-      act(() => {
-        renderer = TestRenderer.create(
-          <DatePickerSlider daysAgo={14} onDateChange={onDateChange} />,
-        );
-      });
-
-      const scrollView = renderer.root.findByType(ScrollView);
-      const dateButtons = renderer.root.findAll(
-        (node) => typeof node.props.onPress === "function",
-      );
-      const itemWidth = dateButtons[0].props.style.width;
-      const gap = scrollView.props.contentContainerStyle.gap;
-      const selectedIndex = 5;
-
-      act(() => {
-        scrollView.props.onScroll({
-          nativeEvent: {
-            contentOffset: { x: selectedIndex * (itemWidth + gap), y: 0 },
-          },
-        });
-        jest.advanceTimersByTime(120);
-      });
-
-      expect(onDateChange).toHaveBeenLastCalledWith(
-        getDates(14).dates[selectedIndex],
-      );
-    } finally {
-      jest.useRealTimers();
-    }
+    expect(onDateChange).not.toHaveBeenCalled();
   });
 
   it("returns to today when the currently selected past date is pressed again", () => {

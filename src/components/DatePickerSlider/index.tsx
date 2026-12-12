@@ -62,12 +62,24 @@ const DatePickerSlider = ({
       : horizontalPadding;
 
   const handleSelectDate = (date: Date) => {
-    const nextDate =
-      isSameDay(date, selectedDate) && !isSameDay(date, today) ? today : date;
-    const index = dates.findIndex((entry) => isSameDay(entry, nextDate));
+    if (isSameDay(date, selectedDate) && !isSameDay(date, today)) {
+      const todayIndex = dates.findIndex((entry) => isSameDay(entry, today));
+      setSelectedDate(today);
+      onDateChange?.(today);
+      if (todayIndex >= 0) {
+        scrollViewRef.current?.scrollTo({
+          x: todayIndex * step,
+          y: 0,
+          animated: true,
+        });
+      }
+      return;
+    }
 
-    setSelectedDate(nextDate);
-    onDateChange?.(nextDate);
+    const index = dates.findIndex((entry) => isSameDay(entry, date));
+
+    setSelectedDate(date);
+    onDateChange?.(date);
 
     if (index >= 0) {
       scrollViewRef.current?.scrollTo({

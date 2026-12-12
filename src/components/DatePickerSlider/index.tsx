@@ -8,7 +8,15 @@ import {
   subDays,
 } from "date-fns";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { FlatList, Pressable, Text, View } from "react-native";
+import {
+  Pressable,
+  ScrollView,
+  Text,
+  View,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
+  type ScrollViewInstance,
+} from "react-native";
 import { useTranslation } from "react-i18next";
 import { DatePickerSliderProps } from "./types";
 
@@ -17,11 +25,10 @@ const DatePickerSlider = ({
   onDateChange,
 }: DatePickerSliderProps) => {
   const { i18n } = useTranslation();
-  const flatListRef = useRef<FlatList<Date>>(null);
-  const hasInitiallyCentered = useRef(false);
+  const scrollViewRef = useRef<ScrollViewInstance>(null);
+  const hasCenteredInitialDate = useRef(false);
   const [viewportWidth, setViewportWidth] = useState(0);
   const today = useMemo(() => startOfDay(new Date()), []);
-
   const [selectedDate, setSelectedDate] = useState<Date>(today);
 
   const dates = useMemo(
@@ -34,99 +41,137 @@ const DatePickerSlider = ({
   );
 
   const visibleItemCount =
-    viewportWidth >= 900 ? 9 : viewportWidth >= 600 ? 7 : 5;
-  const gap = viewportWidth < 400 ? 6 : 8;
-  const horizontalPadding = viewportWidth < 400 ? 8 : 12;
+    viewportWidth >= 900
+      ? 9
+      : viewportWidth >= 600
+        ? 7
+        : viewportWidth >= 360
+          ? 5
+          : 4;
+  const gap = viewportWidth < 360 ? 4 : viewportWidth < 600 ? 6 : 8;
+  const horizontalPadding = viewportWidth < 360 ? 8 : 12;
   const calculatedItemWidth =
     viewportWidth > 0
-      ? (viewportWidth -
-          horizontalPadding * 2 -
-          gap * (visibleItemCount - 1)) /
+      ? (viewportWidth - horizontalPadding * 2 - gap * (visibleItemCount - 1)) /
         visibleItemCount
-      : 64;
-  const itemWidth = Math.max(52, Math.min(84, calculatedItemWidth));
+      : 56;
+  const itemWidth = Math.max(40, Math.min(76, calculatedItemWidth));
   const itemHeight = viewportWidth < 400 ? 64 : 72;
   const step = itemWidth + gap;
   const contentSidePadding =
     viewportWidth > 0
-      ? Math.max(horizontalPadding, (viewportWidth - itemWidth) / 2)
+      ? Math.max(0, (viewportWidth - itemWidth) / 2)
       : horizontalPadding;
 
+  const commitSelection = (date: Date) => {
+    if (isSameDay(date, selectedDate)) {
+      return;
+    }
+
+    setSelectedDate(date);
+    onDateChange?.(date);
+  };
+
   const handleSelectDate = (date: Date) => {
-    const isAlreadySelected = isSameDay(date, selectedDate);
     const nextDate =
-      isAlreadySelected && !isSameDay(date, today) ? today : date;
+      isSameDay(date, selectedDate) && !isSameDay(date, today) ? today : date;
+    const index = dates.findIndex((entry) => isSameDay(entry, nextDate));
 
     setSelectedDate(nextDate);
     onDateChange?.(nextDate);
+
+    if (index >= 0) {
+      scrollViewRef.current?.scrollTo({
+        x: index * step,
+        y: 0,
+        animated: true,
+      });
+    }
+  };
+
+  const handleScrollEnd = ({
+    nativeEvent,
+  }: NativeSyntheticEvent<NativeScrollEvent>) => {
+    if (step <= 0) {
+      return;
+    }
+
+    const centeredIndex = Math.max(
+      0,
+      Math.min(
+        dates.length - 1,
+        Math.round(nativeEvent.contentOffset.x / step),
+      ),
+    );
+    const centeredDate = dates[centeredIndex];
+
+    if (centeredDate) {
+      commitSelection(centeredDate);
+    }
   };
 
   useEffect(() => {
-    if (viewportWidth <= 0) {
+    if (viewportWidth <= 0 || hasCenteredInitialDate.current) {
       return;
     }
 
-    const selectedIndex = dates.findIndex((date) =>
-      isSameDay(date, selectedDate),
-    );
-    if (selectedIndex < 0) {
+    const todayIndex = dates.findIndex((date) => isSameDay(date, today));
+    if (todayIndex < 0) {
       return;
     }
 
-    const animated = hasInitiallyCentered.current;
-    hasInitiallyCentered.current = true;
-    flatListRef.current?.scrollToIndex({
-      index: selectedIndex,
-      animated,
-      viewPosition: 0.5,
+    scrollViewRef.current?.scrollTo({
+      x: todayIndex * step,
+      y: 0,
+      animated: false,
     });
-  }, [dates, selectedDate, viewportWidth, itemWidth]);
+    hasCenteredInitialDate.current = true;
+  }, [dates, step, today, viewportWidth]);
 
   return (
     <View
       className="w-full"
-      onLayout={(event) => setViewportWidth(event.nativeEvent.layout.width)}
+      style={{ minWidth: 0, overflow: "hidden", width: "100%" }}
+      onLayout={(event) => {
+        const nextWidth = event.nativeEvent.layout.width;
+        setViewportWidth((currentWidth) =>
+          Math.abs(currentWidth - nextWidth) < 1 ? currentWidth : nextWidth,
+        );
+      }}
     >
-      <FlatList<Date>
-        ref={flatListRef}
-        data={dates}
+      <ScrollView
+        ref={scrollViewRef}
         horizontal
+        nestedScrollEnabled
         showsHorizontalScrollIndicator={false}
+        bounces={false}
+        decelerationRate="fast"
+        scrollEventThrottle={16}
+        style={{ direction: "ltr", flexGrow: 0, minWidth: 0, width: "100%" }}
         contentContainerStyle={{
+          alignItems: "center",
+          direction: "ltr",
           gap,
           paddingHorizontal: contentSidePadding,
           paddingVertical: 4,
         }}
-        keyExtractor={(item) => item.toISOString()}
-        initialScrollIndex={Math.max(0, daysAgo)}
-        initialNumToRender={dates.length}
-        getItemLayout={(_, index) => ({
-          length: step,
-          offset: contentSidePadding + step * index,
-          index,
-        })}
-        onScrollToIndexFailed={({ index }) => {
-          flatListRef.current?.scrollToOffset({
-            offset:
-              contentSidePadding +
-              step * index -
-              (viewportWidth - itemWidth) / 2,
-            animated: true,
-          });
-        }}
-        renderItem={({ item }) => {
-          const isSelected = isSameDay(item, selectedDate);
-          const isCurrentToday = isSameDay(item, today);
+        onScrollEndDrag={handleScrollEnd}
+        onMomentumScrollEnd={handleScrollEnd}
+      >
+        {dates.map((date) => {
+          const isSelected = isSameDay(date, selectedDate);
+          const isCurrentToday = isSameDay(date, today);
 
           return (
             <Pressable
-              onPress={() => handleSelectDate(item)}
-              style={{ width: itemWidth, height: itemHeight }}
-              className={`items-center justify-center rounded-2xl border transition-all ${
+              key={date.toISOString()}
+              onPress={() => handleSelectDate(date)}
+              style={{ height: itemHeight, width: itemWidth }}
+              className={`items-center justify-center rounded-2xl border ${
                 isSelected
                   ? "border-emerald-600 bg-emerald-600 shadow-sm dark:border-emerald-500 dark:bg-emerald-500"
                   : isCurrentToday
-                    ? "border-emerald-500/50 bg-emerald-50 dark:border-emerald-500/40 dark:bg-emerald-950/40"
+                    ? "border-emerald-500/60 bg-emerald-100 dark:border-emerald-400/60 dark:bg-emerald-900/60"
                     : "border-gray-200 bg-white dark:border-zinc-800 dark:bg-zinc-900"
               }`}
             >
@@ -135,11 +180,11 @@ const DatePickerSlider = ({
                   isSelected
                     ? "text-white"
                     : isCurrentToday
-                      ? "text-emerald-700 dark:text-emerald-400"
+                      ? "text-emerald-700 dark:text-emerald-300"
                       : "text-gray-500 dark:text-gray-400"
                 }`}
               >
-                {format(item, "EEE", {
+                {format(date, "EEE", {
                   locale: getDateLocale(i18n.language),
                 })}
               </Text>
@@ -148,16 +193,16 @@ const DatePickerSlider = ({
                   isSelected
                     ? "text-white"
                     : isCurrentToday
-                      ? "text-emerald-800 dark:text-emerald-300"
+                      ? "text-emerald-800 dark:text-emerald-200"
                       : "text-gray-900 dark:text-white"
                 }`}
               >
-                {format(item, "dd")}
+                {format(date, "dd")}
               </Text>
             </Pressable>
           );
-        }}
-      />
+        })}
+      </ScrollView>
     </View>
   );
 };
